@@ -9,6 +9,7 @@ import time
 from capture.scrcpy_capture import ScrcpyCapture
 from control.adb_controller import ADBController
 import config
+from capture.adb_capture import ADBScreenCapture
 
 
 def run_realtime_demo():
@@ -27,12 +28,9 @@ def run_realtime_demo():
     print(f"Codec: {config.SCRCPY_CODEC}")
     
     # Initialize capture
-    capture = ScrcpyCapture(
+    capture = ADBScreenCapture(
         device=config.ADB_DEVICE,
-        target_fps=config.CAPTURE_FPS,
-        max_size=config.SCRCPY_MAX_SIZE,
-        bit_rate=config.SCRCPY_BIT_RATE,
-        codec=config.SCRCPY_CODEC
+        target_fps=15  # Reasonable for ADB method
     )
     
     # Initialize controller

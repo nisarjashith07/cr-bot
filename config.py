@@ -26,12 +26,14 @@ USE_GPU = True  # Use M4 GPU acceleration
 
 # Game State Detection Regions (normalized 0-1)
 # These are approximate - calibrate using test_detector.py --mode calibrate
-ELIXIR_REGION = (0.85, 0.85, 0.95, 0.95)  # Bottom right
+ELIXIR_REGION = (0.88, 0.90, 0.98, 0.98)  # Much smaller, focused on the number
+
+# Cards are at the bottom, evenly spaced
 CARD_REGIONS = [
-    (0.15, 0.85, 0.25, 0.95),  # Card 1
-    (0.30, 0.85, 0.40, 0.95),  # Card 2
-    (0.45, 0.85, 0.55, 0.95),  # Card 3
-    (0.60, 0.85, 0.70, 0.95),  # Card 4
+    (0.12, 0.88, 0.24, 0.98),  # Card 1 (leftmost)
+    (0.29, 0.88, 0.41, 0.98),  # Card 2
+    (0.46, 0.88, 0.58, 0.98),  # Card 3
+    (0.63, 0.88, 0.75, 0.98),  # Card 4 (rightmost)
 ]
 ARENA_REGION = (0.0, 0.1, 1.0, 0.8)  # Main gameplay area
 
