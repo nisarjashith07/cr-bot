@@ -9,7 +9,7 @@ import time
 from capture.scrcpy_capture import ScrcpyCapture
 from control.adb_controller import ADBController
 import config
-from capture.adb_capture import ADBScreenCapture
+from capture.adb_screencap import ADBScreenCapture
 
 
 def run_realtime_demo():

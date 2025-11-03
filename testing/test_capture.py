@@ -12,7 +12,8 @@ import cv2
 import time
 import numpy as np
 from capture.mss_capture import MSSCapture
-from capture.scrcpy_capture import ScrcpyCapture
+# from capture.scrcpy_capture import ScrcpyCapture
+from capture.adb_screencap import ADBScreenCapture
 import config
 
 
@@ -26,7 +27,7 @@ def test_mss_capture():
     print("\nMake sure scrcpy window is visible or BlueStacks is open")
     input("\nPress Enter when ready...")
     
-    capture = MSSCapture(config.MSS_MONITOR, target_fps=60)
+    capture = ADBScreenCapture(config.ADB_DEVICE, target_fps=10)
     
     try:
         capture.start()

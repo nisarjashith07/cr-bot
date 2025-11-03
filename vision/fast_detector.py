@@ -1,7 +1,7 @@
 """
-Fast Game State Detector - Optimized for real-time performance
-Uses simple color/brightness detection instead of OCR
-Target: < 10ms per frame
+Fast Game State Detector - With pytesseract OCR for elixir
+Uses OCR for accurate number reading
+Target: < 20ms per frame
 """
 
 import cv2
@@ -9,19 +9,27 @@ import numpy as np
 from typing import Dict, List, Tuple
 import config
 
+# Try to import pytesseract
+try:
+    import pytesseract
+    TESSERACT_AVAILABLE = True
+except ImportError:
+    TESSERACT_AVAILABLE = False
+    print("⚠️  pytesseract not available, using fallback elixir detection")
+    print("   Install with: brew install tesseract && pip install pytesseract")
+
 
 class FastDetector:
     """
-    Ultra-fast detector using only OpenCV operations
-    No OCR, no deep learning - just color and brightness analysis
-    
-    Perfect for initial bot development and testing
+    Fast detector with OCR for elixir numbers
     """
     
     def __init__(self):
         self.last_elixir = 0
         self.frame_count = 0
-        self.elixir_history = []  # For smoothing
+        self.elixir_history = []
+        self.ocr_frame_skip = 2  # Run OCR every N frames to save time
+        self.ocr_counter = 0
         
     def extract_game_state(self, frame: np.ndarray) -> Dict:
         """
@@ -48,10 +56,9 @@ class FastDetector:
     
     def detect_elixir(self, frame: np.ndarray) -> int:
         """
-        Detect elixir using color analysis
-        Looks for purple/pink elixir bar
+        Detect elixir using pytesseract OCR
         
-        Speed: ~1-2ms
+        Speed: ~10-15ms (but only runs every 2 frames)
         """
         h, w = frame.shape[:2]
         
@@ -66,39 +73,81 @@ class FastDetector:
         if elixir_region.size == 0:
             return self.last_elixir
         
-        # Convert to HSV for better color detection
-        hsv = cv2.cvtColor(elixir_region, cv2.COLOR_BGR2HSV)
+        # Frame skipping: only run OCR every N frames
+        self.ocr_counter += 1
+        if self.ocr_counter < self.ocr_frame_skip and self.last_elixir >= 0:
+            return self.last_elixir
+        self.ocr_counter = 0
         
-        # Purple/pink range for elixir bar (Clash Royale uses bright purple)
-        lower_purple = np.array([130, 80, 80])
-        upper_purple = np.array([160, 255, 255])
+        if TESSERACT_AVAILABLE:
+            try:
+                # Resize for better OCR (larger is better)
+                elixir_large = cv2.resize(elixir_region, (150, 80), interpolation=cv2.INTER_CUBIC)
+                
+                # Convert to grayscale
+                gray = cv2.cvtColor(elixir_large, cv2.COLOR_BGR2GRAY)
+                
+                # Threshold to isolate white text
+                _, thresh = cv2.threshold(gray, 160, 255, cv2.THRESH_BINARY)
+                
+                # Invert (tesseract likes black text on white background)
+                thresh_inv = cv2.bitwise_not(thresh)
+                
+                # Configure tesseract for digits only
+                # PSM 7 = single text line
+                # PSM 8 = single word
+                # PSM 10 = single character (use if getting bad results)
+                custom_config = r'--oem 3 --psm 8 -c tessedit_char_whitelist=0123456789'
+                
+                # Run OCR
+                text = pytesseract.image_to_string(thresh_inv, config=custom_config)
+                
+                # Clean and parse
+                text_clean = ''.join(filter(str.isdigit, text))
+                
+                if text_clean:
+                    elixir = int(text_clean)
+                    if 0 <= elixir <= 10:
+                        # Smooth with history
+                        self.elixir_history.append(elixir)
+                        if len(self.elixir_history) > 3:
+                            self.elixir_history.pop(0)
+                        
+                        smoothed = int(np.median(self.elixir_history))
+                        self.last_elixir = smoothed
+                        return smoothed
+                
+            except Exception as e:
+                # Silently fall through to fallback
+                pass
         
-        mask = cv2.inRange(hsv, lower_purple, upper_purple)
+        # Fallback if OCR fails or not available
+        return self._detect_elixir_fallback(elixir_region)
+    
+    def _detect_elixir_fallback(self, elixir_region: np.ndarray) -> int:
+        """
+        Fallback elixir detection using pixel counting
+        Not very accurate but better than nothing
+        """
+        if elixir_region.shape[0] < 30 or elixir_region.shape[1] < 30:
+            elixir_region = cv2.resize(elixir_region, (80, 80))
         
-        # Calculate fill percentage
-        filled_pixels = cv2.countNonZero(mask)
-        total_pixels = mask.size
+        # Count pure white pixels
+        b, g, r = cv2.split(elixir_region)
+        white_mask = (r > 200) & (g > 200) & (b > 200)
+        
+        white_pixels = np.count_nonzero(white_mask)
+        total_pixels = white_mask.size
         
         if total_pixels == 0:
             return self.last_elixir
         
-        fill_ratio = filled_pixels / total_pixels
+        white_ratio = white_pixels / total_pixels
         
-        # Convert to elixir (0-10)
-        raw_elixir = fill_ratio * 10
-        elixir = int(round(raw_elixir))
-        elixir = max(0, min(10, elixir))
+        # Very rough estimate
+        elixir = min(10, max(0, int(white_ratio * 45)))
         
-        # Smooth elixir readings (reduce noise)
-        self.elixir_history.append(elixir)
-        if len(self.elixir_history) > 5:
-            self.elixir_history.pop(0)
-        
-        # Use median to reduce flicker
-        smoothed_elixir = int(np.median(self.elixir_history))
-        self.last_elixir = smoothed_elixir
-        
-        return smoothed_elixir
+        return elixir
     
     def detect_cards(self, frame: np.ndarray) -> List[bool]:
         """
@@ -123,7 +172,6 @@ class FastDetector:
                 continue
             
             # Check if card is present
-            # Cards are colorful and bright, empty slots are dark
             is_filled = self._is_card_present(card_region)
             cards.append(is_filled)
         
@@ -132,43 +180,18 @@ class FastDetector:
     def _is_card_present(self, card_region: np.ndarray) -> bool:
         """
         Check if a card is in the slot
-        
-        Method: Cards are colorful (high saturation) and bright
-        Empty slots are dark gray/black
         """
         if card_region.size == 0:
             return False
         
-        # Convert to HSV
-        hsv = cv2.cvtColor(card_region, cv2.COLOR_BGR2HSV)
+        # Cards are bright and colorful, empty slots are dark
+        avg_brightness = np.mean(card_region)
         
-        # Extract value (brightness) channel
-        v_channel = hsv[:, :, 2]
-        avg_brightness = np.mean(v_channel)
-        
-        # Extract saturation channel
-        s_channel = hsv[:, :, 1]
-        avg_saturation = np.mean(s_channel)
-        
-        # Card present if:
-        # 1. Bright enough (brightness > threshold)
-        # 2. Colorful enough (saturation > threshold)
-        brightness_threshold = 70
-        saturation_threshold = 40
-        
-        is_bright = avg_brightness > brightness_threshold
-        is_colorful = avg_saturation > saturation_threshold
-        
-        return is_bright and is_colorful
+        return avg_brightness > 70
     
     def detect_match_state(self, frame: np.ndarray) -> str:
         """
         Detect if in match, menu, victory, or defeat
-        
-        Simple heuristic:
-        - If cards visible at bottom -> in_match
-        - If dark -> menu or loading
-        - More complex detection can be added later
         
         Speed: ~1ms
         """
@@ -192,13 +215,6 @@ class FastDetector:
     def visualize_detection(self, frame: np.ndarray, game_state: Dict) -> np.ndarray:
         """
         Draw detection results on frame
-        
-        Args:
-            frame: Original frame
-            game_state: Dict from extract_game_state()
-            
-        Returns:
-            Frame with overlay
         """
         vis_frame = frame.copy()
         h, w = vis_frame.shape[:2]
@@ -214,16 +230,13 @@ class FastDetector:
         bar_x = 10
         bar_y = 60
         
-        # Background
         cv2.rectangle(vis_frame, (bar_x, bar_y), 
                      (bar_x + bar_width, bar_y + bar_height), (50, 50, 50), -1)
         
-        # Fill
         fill_width = int(bar_width * game_state['elixir'] / 10)
         cv2.rectangle(vis_frame, (bar_x, bar_y), 
                      (bar_x + fill_width, bar_y + bar_height), (180, 100, 255), -1)
         
-        # Border
         cv2.rectangle(vis_frame, (bar_x, bar_y), 
                      (bar_x + bar_width, bar_y + bar_height), (255, 255, 255), 2)
         
@@ -270,92 +283,3 @@ class FastDetector:
             x2 = int(region_coords[2] * w)
             y2 = int(region_coords[3] * h)
             cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 1)
-
-
-class ColorCalibrator:
-    """
-    Interactive tool to help calibrate color ranges
-    Useful if the default purple range doesn't work for your setup
-    """
-    
-    def __init__(self):
-        self.hue_min = 130
-        self.hue_max = 160
-        self.sat_min = 80
-        self.val_min = 80
-        
-    def calibrate_elixir_color(self, frame: np.ndarray):
-        """
-        Interactive calibration for elixir color detection
-        
-        Usage:
-            calibrator = ColorCalibrator()
-            calibrator.calibrate_elixir_color(frame)
-        """
-        h, w = frame.shape[:2]
-        
-        # Extract elixir region
-        x1 = int(config.ELIXIR_REGION[0] * w)
-        y1 = int(config.ELIXIR_REGION[1] * h)
-        x2 = int(config.ELIXIR_REGION[2] * w)
-        y2 = int(config.ELIXIR_REGION[3] * h)
-        
-        elixir_region = frame[y1:y2, x1:x2]
-        hsv = cv2.cvtColor(elixir_region, cv2.COLOR_BGR2HSV)
-        
-        # Create window
-        cv2.namedWindow('Elixir Color Calibration')
-        
-        # Create trackbars
-        cv2.createTrackbar('Hue Min', 'Elixir Color Calibration', 
-                          self.hue_min, 180, lambda x: None)
-        cv2.createTrackbar('Hue Max', 'Elixir Color Calibration', 
-                          self.hue_max, 180, lambda x: None)
-        cv2.createTrackbar('Sat Min', 'Elixir Color Calibration', 
-                          self.sat_min, 255, lambda x: None)
-        cv2.createTrackbar('Val Min', 'Elixir Color Calibration', 
-                          self.val_min, 255, lambda x: None)
-        
-        print("\n" + "="*70)
-        print("ELIXIR COLOR CALIBRATION")
-        print("="*70)
-        print("\nAdjust sliders until the mask shows the elixir bar clearly")
-        print("Press 'q' to finish and get the HSV values")
-        print("-"*70)
-        
-        while True:
-            # Get trackbar values
-            h_min = cv2.getTrackbarPos('Hue Min', 'Elixir Color Calibration')
-            h_max = cv2.getTrackbarPos('Hue Max', 'Elixir Color Calibration')
-            s_min = cv2.getTrackbarPos('Sat Min', 'Elixir Color Calibration')
-            v_min = cv2.getTrackbarPos('Val Min', 'Elixir Color Calibration')
-            
-            # Create mask
-            lower = np.array([h_min, s_min, v_min])
-            upper = np.array([h_max, 255, 255])
-            mask = cv2.inRange(hsv, lower, upper)
-            
-            # Apply mask
-            result = cv2.bitwise_and(elixir_region, elixir_region, mask=mask)
-            
-            # Stack images
-            display = np.hstack([elixir_region, result])
-            
-            # Add text
-            cv2.putText(display, "Original", (10, 30), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-            cv2.putText(display, "Mask Result", (elixir_region.shape[1] + 10, 30), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
-            
-            cv2.imshow('Elixir Color Calibration', display)
-            
-            if cv2.waitKey(1) & 0xFF == ord('q'):
-                print("\n" + "="*70)
-                print("CALIBRATED VALUES")
-                print("="*70)
-                print("\nAdd these to your detector:")
-                print(f"\nlower_purple = np.array([{h_min}, {s_min}, {v_min}])")
-                print(f"upper_purple = np.array([{h_max}, 255, 255])")
-                break
-        
-        cv2.destroyAllWindows()
