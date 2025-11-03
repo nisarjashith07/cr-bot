@@ -1,6 +1,6 @@
 """
 Fast Game State Detector - With pytesseract OCR for elixir
-Uses OCR for accurate number reading
+UPDATED: Improved card detection that distinguishes ready/loading/empty cards
 Target: < 20ms per frame
 """
 
@@ -21,7 +21,7 @@ except ImportError:
 
 class FastDetector:
     """
-    Fast detector with OCR for elixir numbers
+    Fast detector with OCR for elixir numbers and improved card detection
     """
     
     def __init__(self):
@@ -38,7 +38,7 @@ class FastDetector:
         Returns:
             {
                 'elixir': int (0-10),
-                'cards': List[bool] (4 slots),
+                'cards': List[bool] (4 slots - True if READY to play),
                 'match_state': str,
                 'frame_number': int
             }
@@ -94,9 +94,6 @@ class FastDetector:
                 thresh_inv = cv2.bitwise_not(thresh)
                 
                 # Configure tesseract for digits only
-                # PSM 7 = single text line
-                # PSM 8 = single word
-                # PSM 10 = single character (use if getting bad results)
                 custom_config = r'--oem 3 --psm 8 -c tessedit_char_whitelist=0123456789'
                 
                 # Run OCR
@@ -151,10 +148,11 @@ class FastDetector:
     
     def detect_cards(self, frame: np.ndarray) -> List[bool]:
         """
-        Detect which card slots are filled
-        Returns: [slot1_filled, slot2_filled, slot3_filled, slot4_filled]
+        IMPROVED: Detect which card slots have READY cards (not greyed out or empty)
         
-        Speed: ~0.5ms
+        Returns: [slot1_ready, slot2_ready, slot3_ready, slot4_ready]
+        
+        Speed: ~2ms
         """
         h, w = frame.shape[:2]
         cards = []
@@ -171,23 +169,80 @@ class FastDetector:
                 cards.append(False)
                 continue
             
-            # Check if card is present
-            is_filled = self._is_card_present(card_region)
-            cards.append(is_filled)
+            # IMPROVED: Check if card is READY (not just present)
+            is_ready = self._is_card_ready(card_region)
+            cards.append(is_ready)
         
         return cards
     
-    def _is_card_present(self, card_region: np.ndarray) -> bool:
+    def _is_card_ready(self, card_region: np.ndarray) -> bool:
         """
-        Check if a card is in the slot
+        IMPROVED: Check if card is READY to play (not greyed out or empty)
+        
+        Strategy:
+        - Ready cards: COLORFUL (high saturation in HSV) + Varied colors
+        - Loading/greyed cards: DESATURATED (grey, low saturation)
+        - Empty slots: BLUE background (specific hue range in HSV)
+        
+        Returns: True only if card is READY to play
         """
-        if card_region.size == 0:
+        if card_region.size == 0 or card_region.shape[0] < 10 or card_region.shape[1] < 10:
             return False
         
-        # Cards are bright and colorful, empty slots are dark
-        avg_brightness = np.mean(card_region)
+        # Convert to HSV for color analysis
+        hsv = cv2.cvtColor(card_region, cv2.COLOR_BGR2HSV)
+        h_channel = hsv[:, :, 0]  # Hue - for detecting blue
+        s_channel = hsv[:, :, 1]  # Saturation - for detecting grey vs color
+        v_channel = hsv[:, :, 2]  # Brightness/Value
         
-        return avg_brightness > 70
+        # 0. CRITICAL: Check for BLUE empty slot background
+        # Blue in HSV has hue around 100-130 (cyan-blue range)
+        # Empty slots are predominantly blue
+        blue_pixels = np.sum((h_channel > 90) & (h_channel < 140) & (s_channel > 50))
+        total_pixels = h_channel.size
+        blue_ratio = blue_pixels / total_pixels if total_pixels > 0 else 0
+        
+        # If more than 30% of pixels are blue, it's likely an empty slot
+        if blue_ratio > 0.30:
+            return False
+        
+        # 1. Check overall brightness (very dark slots)
+        avg_brightness = np.mean(v_channel)
+        if avg_brightness < 50:
+            return False
+        
+        # 2. Check color saturation (KEY for grey vs colorful)
+        # Ready cards are COLORFUL (high saturation)
+        # Greyed/loading cards are DESATURATED (low saturation)
+        
+        # Count pixels with good color saturation (not grey, not blue bg)
+        saturated_pixels = np.sum(s_channel > 75)
+        saturated_ratio = saturated_pixels / total_pixels if total_pixels > 0 else 0
+        
+        # Ready card should have at least 12% colorful pixels
+        if saturated_ratio < 0.12:
+            return False
+        
+        # 3. Check brightness variance (cards have texture)
+        brightness_std = np.std(v_channel)
+        if brightness_std < 15:
+            return False
+        
+        # 4. Check color diversity (ready cards have multiple colors)
+        # Empty blue slots have mostly one hue, cards have varied hues
+        hue_std = np.std(h_channel)
+        if hue_std < 10:  # Too uniform in color
+            return False
+        
+        # Passed all checks - card is ready!
+        return True
+    
+    def _is_card_present(self, card_region: np.ndarray) -> bool:
+        """
+        DEPRECATED: Old method kept for compatibility
+        Use _is_card_ready() instead
+        """
+        return self._is_card_ready(card_region)
     
     def detect_match_state(self, frame: np.ndarray) -> str:
         """
@@ -214,7 +269,7 @@ class FastDetector:
     
     def visualize_detection(self, frame: np.ndarray, game_state: Dict) -> np.ndarray:
         """
-        Draw detection results on frame
+        Draw detection results on frame with IMPROVED card visualization
         """
         vis_frame = frame.copy()
         h, w = vis_frame.shape[:2]
@@ -240,15 +295,21 @@ class FastDetector:
         cv2.rectangle(vis_frame, (bar_x, bar_y), 
                      (bar_x + bar_width, bar_y + bar_height), (255, 255, 255), 2)
         
-        # Draw card status
+        # Draw card status with IMPROVED visualization
         cv2.putText(vis_frame, "Cards:", (10, 120), 
                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         
-        for i, has_card in enumerate(game_state['cards']):
-            status = "●" if has_card else "○"
-            color = (0, 255, 0) if has_card else (100, 100, 100)
+        for i, is_ready in enumerate(game_state['cards']):
+            # Green circle for READY, grey for NOT READY
+            status = "●" if is_ready else "○"
+            color = (0, 255, 0) if is_ready else (100, 100, 100)
             cv2.putText(vis_frame, status, (100 + i*40, 120), 
                        cv2.FONT_HERSHEY_SIMPLEX, 1.5, color, 3)
+        
+        # Summary count
+        ready_count = sum(game_state['cards'])
+        cv2.putText(vis_frame, f"Ready: {ready_count}/4", (300, 120),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
         
         # Draw match state
         state_colors = {
@@ -260,13 +321,13 @@ class FastDetector:
         cv2.putText(vis_frame, f"State: {game_state['match_state']}", 
                    (10, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, state_color, 2)
         
-        # Draw detection regions (debug)
-        self._draw_debug_regions(vis_frame)
+        # Draw detection regions with status (debug)
+        self._draw_debug_regions(vis_frame, game_state['cards'])
         
         return vis_frame
     
-    def _draw_debug_regions(self, frame: np.ndarray):
-        """Draw detection region boxes"""
+    def _draw_debug_regions(self, frame: np.ndarray, cards_ready: List[bool]):
+        """Draw detection region boxes with ready/not ready colors"""
         h, w = frame.shape[:2]
         
         # Elixir region
@@ -276,10 +337,144 @@ class FastDetector:
         y2 = int(config.ELIXIR_REGION[3] * h)
         cv2.rectangle(frame, (x1, y1), (x2, y2), (255, 0, 255), 1)
         
-        # Card regions
+        # Card regions with ready/not ready colors
         for i, region_coords in enumerate(config.CARD_REGIONS):
             x1 = int(region_coords[0] * w)
             y1 = int(region_coords[1] * h)
             x2 = int(region_coords[2] * w)
             y2 = int(region_coords[3] * h)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 255, 255), 1)
+            
+            # Green if ready, red if not
+            color = (0, 255, 0) if cards_ready[i] else (0, 0, 255)
+            thickness = 2 if cards_ready[i] else 1
+            
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
+            
+            # Add status label
+            status = "✓" if cards_ready[i] else "✗"
+            cv2.putText(frame, status, (x1 + 5, y1 + 20),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, color, 2)
+
+
+# Standalone test function
+def test_improved_card_detection():
+    """
+    Test the improved card detection live
+    Shows you which cards are detected as READY vs NOT READY
+    """
+    import sys
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+    
+    from capture.scrcpy_capture import ScrcpyCapture
+    import time
+    
+    print("\n" + "="*70)
+    print("IMPROVED CARD DETECTION TEST")
+    print("="*70)
+    print("\nThis will show which cards are detected as READY")
+    print("\nMake sure you're in a match with:")
+    print("  - Some cards READY (colorful)")
+    print("  - Some cards LOADING (greyed out)")
+    print("  - Or just deployed cards (empty/loading slots)")
+    print("\n" + "="*70)
+    input("\nPress Enter to start...")
+    
+    capture = ScrcpyCapture(config.ADB_DEVICE, target_fps=30)
+    detector = FastDetector()
+    
+    try:
+        print("\nStarting capture...")
+        capture.start()
+        time.sleep(3)
+        
+        print("✅ Analyzing cards... Press 'q' to quit")
+        
+        frame_count = 0
+        
+        while True:
+            frame = capture.capture_frame()
+            
+            # Detect game state
+            state = detector.extract_game_state(frame)
+            
+            # Visualize
+            vis_frame = detector.visualize_detection(frame, state)
+            
+            # Add detailed card analysis
+            h, w = vis_frame.shape[:2]
+            y_offset = 180
+            
+            cv2.putText(vis_frame, "Card Analysis:", (10, y_offset),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+            
+            for i, region_coords in enumerate(config.CARD_REGIONS):
+                x1 = int(region_coords[0] * w)
+                y1 = int(region_coords[1] * h)
+                x2 = int(region_coords[2] * w)
+                y2 = int(region_coords[3] * h)
+                
+                card_region = frame[y1:y2, x1:x2]
+                
+                if card_region.size > 0 and card_region.shape[0] > 10:
+                    hsv = cv2.cvtColor(card_region, cv2.COLOR_BGR2HSV)
+                    h_channel = hsv[:, :, 0]
+                    s_channel = hsv[:, :, 1]
+                    v_channel = hsv[:, :, 2]
+                    
+                    # Calculate metrics
+                    avg_brightness = np.mean(v_channel)
+                    saturated_ratio = np.sum(s_channel > 75) / s_channel.size
+                    
+                    # Blue detection for empty slots
+                    blue_pixels = np.sum((h_channel > 90) & (h_channel < 140) & (s_channel > 50))
+                    blue_ratio = blue_pixels / h_channel.size
+                    
+                    # Color diversity
+                    hue_std = np.std(h_channel)
+                    
+                    status_text = f"Card {i+1}: "
+                    if state['cards'][i]:
+                        status_text += f"READY"
+                        color = (0, 255, 0)
+                    else:
+                        status_text += f"NOT READY"
+                        color = (0, 0, 255)
+                    
+                    # Add debug info
+                    debug_text = f"  Blue:{blue_ratio:.2f} Sat:{saturated_ratio:.2f} Hue:{hue_std:.0f}"
+                    
+                    cv2.putText(vis_frame, status_text, (10, y_offset + 30 + i*35),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+                    cv2.putText(vis_frame, debug_text, (10, y_offset + 50 + i*35),
+                               cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
+            
+            cv2.imshow("Improved Card Detection", vis_frame)
+            
+            frame_count += 1
+            
+            # Print status every 30 frames
+            if frame_count % 30 == 0:
+                ready_count = sum(state['cards'])
+                print(f"Frame {frame_count}: {ready_count}/4 cards ready - {state['cards']}")
+            
+            key = cv2.waitKey(1) & 0xFF
+            if key == ord('q'):
+                break
+            elif key == ord('s'):
+                filename = f"card_detection_{int(time.time())}.png"
+                cv2.imwrite(filename, vis_frame)
+                print(f"✅ Saved: {filename}")
+        
+    except Exception as e:
+        print(f"❌ Error: {e}")
+        import traceback
+        traceback.print_exc()
+    finally:
+        capture.stop()
+        cv2.destroyAllWindows()
+        print("\n✅ Test complete!")
+
+
+if __name__ == "__main__":
+    test_improved_card_detection()
