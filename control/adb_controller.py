@@ -1,10 +1,22 @@
 """
 ADB-based input controller for sending taps and swipes
+Also supports keyboard input to the host machine (for Bluestacks)
 """
 
 import subprocess
 import time
 from typing import Tuple
+
+try:
+    import pyautogui
+    PYAUTOGUI_AVAILABLE = True
+    # Disable pyautogui failsafe for smoother operation
+    pyautogui.FAILSAFE = False
+    pyautogui.PAUSE = 0.05  # Small delay between pyautogui commands
+except ImportError:
+    PYAUTOGUI_AVAILABLE = False
+    print("Warning: pyautogui not available. Install with: pip install pyautogui")
+    print("Keyboard shortcuts will not work without pyautogui!")
 
 
 class ADBController:
@@ -101,6 +113,28 @@ class ADBController:
             subprocess.run(cmd, capture_output=True, timeout=2)
         except Exception as e:
             print(f"Swipe failed: {e}")
+    
+    def press_key(self, key: str):
+        """
+        Press a keyboard key on the HOST machine (for Bluestacks keyboard shortcuts)
+        
+        This sends keyboard input to your laptop/desktop, NOT to Android via ADB.
+        Requires pyautogui: pip install pyautogui
+        
+        Args:
+            key: Key to press (e.g., '1', '2', '3', '4', 'a', 'b', etc.)
+        """
+        if not PYAUTOGUI_AVAILABLE:
+            print("ERROR: pyautogui not installed. Cannot send keyboard input.")
+            print("Install with: pip install pyautogui")
+            return
+        
+        try:
+            # Use pyautogui to press the key on the host machine
+            pyautogui.press(key)
+            print(f"Pressed key '{key}' on host machine")
+        except Exception as e:
+            print(f"Key press failed: {e}")
     
     def drag_card(self, card_index: int, target_x: int, target_y: int):
         """

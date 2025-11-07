@@ -1,7 +1,6 @@
 """
 Configuration file for Clash Royale Bot - Optimized Version
 """
-
 # ADB Configuration
 ADB_DEVICE = "127.0.0.1:5555"  # BlueStacks default ADB port
 
@@ -16,7 +15,7 @@ SCRCPY_MAX_FPS = 60
 SCRCPY_CODEC = 'h264'
 
 # Capture Settings - OPTIMIZED FOR SPEED
-TARGET_FPS = 20  # AI decision frequency (lowered from 30 for stability)
+TARGET_FPS = 30  # AI decision frequency (lowered from 30 for stability)
 CAPTURE_FPS = 30  # Screen capture frequency (lowered from 60 to reduce load)
 FRAME_SKIP = 1    # Process every frame (was 2)
 
@@ -36,6 +35,12 @@ CARD_REGIONS = [
 ]
 
 ARENA_REGION = (0.000, 0.100, 1.000, 0.806)
+
+# Arena Boundaries in Pixels (calculated from ARENA_REGION)
+ARENA_LEFT = int(ARENA_REGION[0] * SCREEN_WIDTH)    # 0
+ARENA_TOP = int(ARENA_REGION[1] * SCREEN_HEIGHT)    # 72
+ARENA_RIGHT = int(ARENA_REGION[2] * SCREEN_WIDTH)   # 1280
+ARENA_BOTTOM = int(ARENA_REGION[3] * SCREEN_HEIGHT) # 580
 
 # Arena Grid (for discrete action space)
 GRID_ROWS = 8
