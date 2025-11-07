@@ -1,2 +1,5 @@
 card_templates
 card_assets
+logs
+models
+tensorboard_logs
