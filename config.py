@@ -72,3 +72,12 @@ SHOW_FPS = True
 SCRCPY_BUFFER_SIZE = 10**8  # 100MB buffer
 SCRCPY_DISPLAY_BUFFER = 0  # No display buffer
 SCRCPY_ENCODER_NAME = None  # Use default encoder
+
+TOWER_HEALTH_REGIONS = {
+    'my_left_tower': (0.190, 0.630, 0.280, 0.655), # ✓
+    'my_right_tower': (0.720, 0.630, 0.795, 0.655), # ✓
+    'my_king_tower': (0.460, 0.765, 0.555, 0.785), # ✓
+    'enemy_left_tower': (0.190, 0.160, 0.285, 0.185), # ✓
+    'enemy_right_tower': (0.725, 0.160, 0.805, 0.185), # ✓
+    'enemy_king_tower': (0.475, 0.050, 0.555, 0.075), # ✓
+}

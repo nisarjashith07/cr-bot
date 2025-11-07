@@ -1,6 +1,7 @@
 """
-Fast Game State Detector - WITH CNN Card Name Detection
+Fast Game State Detector - WITH CNN Card Name Detection + Tower Health OCR
 Integrates the trained CNN classifier for accurate card recognition
+Plus real-time tower health reading
 Target: < 30ms per frame (including CNN inference)
 """
 
@@ -127,31 +128,122 @@ class CNNCardDetector:
             
         except Exception as e:
             return None, 0.0
+
+
+class TowerHealthDetector:
+    """OCR-based tower health detector"""
     
-    def predict_all_cards(self, frame: np.ndarray, cards_ready: list) -> list:
-        """Predict all 4 card slots"""
+    def __init__(self):
+        self.enabled = TESSERACT_AVAILABLE
         if not self.enabled:
-            return [None, None, None, None]
+            print("⚠️  Tower health detection disabled (pytesseract not available)")
         
-        h, w = frame.shape[:2]
-        card_names = []
+        # Cache for tower healths
+        self.tower_health_cache = {
+            'my_left_tower': None,
+            'my_right_tower': None,
+            'my_king_tower': None,
+            'enemy_left_tower': None,
+            'enemy_right_tower': None,
+            'enemy_king_tower': None,
+        }
         
-        for i, region_coords in enumerate(config.CARD_REGIONS):
-            if not cards_ready[i]:
-                card_names.append(None)
-                continue
+        # Frame skip for OCR (OCR is expensive)
+        self.ocr_frame_skip = 3
+        self.ocr_counter = 0
+    
+    def preprocess_for_ocr(self, img: np.ndarray) -> np.ndarray:
+        """Preprocess image to make numbers more readable"""
+        if img.size == 0:
+            return img
+        
+        # Resize for better OCR
+        h, w = img.shape[:2]
+        if h < 30:
+            scale = 30 / h
+            img = cv2.resize(img, (int(w * scale), int(h * scale)), 
+                           interpolation=cv2.INTER_CUBIC)
+        
+        # Convert to grayscale
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        
+        # Increase contrast
+        clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8))
+        enhanced = clahe.apply(gray)
+        
+        # Threshold to get white text on black background
+        _, binary = cv2.threshold(enhanced, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        
+        # Invert if needed (we want white text on black bg)
+        if np.mean(binary) > 127:
+            binary = cv2.bitwise_not(binary)
+        
+        return binary
+    
+    def read_tower_health(self, img: np.ndarray) -> Optional[int]:
+        """Read health number from tower region"""
+        if not self.enabled or img.size == 0:
+            return None
+        
+        try:
+            # Preprocess
+            processed = self.preprocess_for_ocr(img)
             
-            # Extract card region
+            # OCR
+            custom_config = r'--oem 3 --psm 7 -c tessedit_char_whitelist=0123456789'
+            text = pytesseract.image_to_string(processed, config=custom_config)
+            
+            # Clean and parse
+            text_clean = ''.join(filter(str.isdigit, text))
+            
+            if text_clean:
+                health = int(text_clean)
+                # Validate reasonable tower health range
+                if 0 <= health <= 9999:
+                    return health
+            
+            return None
+            
+        except Exception as e:
+            return None
+    
+    def detect_all_tower_healths(self, frame: np.ndarray) -> Dict[str, Optional[int]]:
+        """Detect all 6 tower healths"""
+        h, w = frame.shape[:2]
+        
+        # Frame skipping to reduce OCR load
+        self.ocr_counter += 1
+        if self.ocr_counter < self.ocr_frame_skip:
+            return self.tower_health_cache.copy()
+        self.ocr_counter = 0
+        
+        # Extract and read each tower
+        tower_healths = {}
+        
+        for tower_name, region_coords in config.TOWER_HEALTH_REGIONS.items():
             x1 = int(region_coords[0] * w)
             y1 = int(region_coords[1] * h)
             x2 = int(region_coords[2] * w)
             y2 = int(region_coords[3] * h)
             
-            card_image = frame[y1:y2, x1:x2]
-            card_name, confidence = self.predict_card(card_image)
-            card_names.append(card_name)
+            # Ensure valid coordinates
+            x1, x2 = max(0, x1), min(w, x2)
+            y1, y2 = max(0, y1), min(h, y2)
+            
+            if x2 > x1 and y2 > y1:
+                tower_img = frame[y1:y2, x1:x2]
+                health = self.read_tower_health(tower_img)
+                
+                # Use cache if OCR fails
+                if health is not None:
+                    tower_healths[tower_name] = health
+                    self.tower_health_cache[tower_name] = health
+                else:
+                    tower_healths[tower_name] = self.tower_health_cache[tower_name]
+            else:
+                tower_healths[tower_name] = self.tower_health_cache[tower_name]
         
-        return card_names
+        return tower_healths
 
 
 class FastDetector:
@@ -160,12 +252,14 @@ class FastDetector:
     1. Tesseract OCR for elixir
     2. Color/texture analysis for card validity
     3. CNN for card name recognition
+    4. OCR for tower health reading
     """
     
-    def __init__(self, enable_cnn=True):
+    def __init__(self, enable_cnn=True, enable_tower_health=True):
         """
         Args:
             enable_cnn: Enable CNN card name detection (default: True)
+            enable_tower_health: Enable tower health OCR (default: True)
         """
         self.last_elixir = 0
         self.frame_count = 0
@@ -178,9 +272,14 @@ class FastDetector:
         if enable_cnn:
             self.cnn_detector = CNNCardDetector()
         
+        # Initialize tower health detector
+        self.tower_detector = None
+        if enable_tower_health:
+            self.tower_detector = TowerHealthDetector()
+        
     def extract_game_state(self, frame: np.ndarray) -> Dict:
         """
-        Fast game state extraction with CNN card names
+        Fast game state extraction with CNN card names + tower health
         
         Returns:
             {
@@ -188,6 +287,7 @@ class FastDetector:
                 'cards': List[bool] (4 slots - True if READY to play),
                 'card_names': List[Optional[str]] (4 card names or None),
                 'card_confidences': List[float] (confidence scores),
+                'tower_healths': Dict[str, Optional[int]] (6 tower healths),
                 'match_state': str,
                 'frame_number': int
             }
@@ -234,6 +334,19 @@ class FastDetector:
         else:
             state['card_names'] = [None, None, None, None]
             state['card_confidences'] = [0.0, 0.0, 0.0, 0.0]
+        
+        # Add tower healths
+        if self.tower_detector and self.tower_detector.enabled:
+            state['tower_healths'] = self.tower_detector.detect_all_tower_healths(frame)
+        else:
+            state['tower_healths'] = {
+                'my_left_tower': None,
+                'my_right_tower': None,
+                'my_king_tower': None,
+                'enemy_left_tower': None,
+                'enemy_right_tower': None,
+                'enemy_king_tower': None,
+            }
         
         return state
     
@@ -396,7 +509,7 @@ class FastDetector:
             return 'menu'
     
     def visualize_detection(self, frame: np.ndarray, game_state: Dict) -> np.ndarray:
-        """Draw detection results with CNN card names"""
+        """Draw detection results with CNN card names + tower health"""
         vis_frame = frame.copy()
         h, w = vis_frame.shape[:2]
         
@@ -455,6 +568,41 @@ class FastDetector:
                 cv2.putText(vis_frame, "???", (85 + i*160, 150),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (128, 128, 128), 1)
         
+        # Draw tower healths
+        tower_healths = game_state.get('tower_healths', {})
+        
+        # Enemy towers (top)
+        y_pos = 200
+        cv2.putText(vis_frame, "Enemy Towers:", (10, y_pos), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
+        
+        enemy_left = tower_healths.get('enemy_left_tower')
+        enemy_right = tower_healths.get('enemy_right_tower')
+        enemy_king = tower_healths.get('enemy_king_tower')
+        
+        cv2.putText(vis_frame, f"L: {enemy_left if enemy_left else '????'}", 
+                   (10, y_pos + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        cv2.putText(vis_frame, f"K: {enemy_king if enemy_king else '????'}", 
+                   (10, y_pos + 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        cv2.putText(vis_frame, f"R: {enemy_right if enemy_right else '????'}", 
+                   (10, y_pos + 90), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        
+        # My towers (bottom)
+        y_pos = 350
+        cv2.putText(vis_frame, "My Towers:", (10, y_pos), 
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+        
+        my_left = tower_healths.get('my_left_tower')
+        my_right = tower_healths.get('my_right_tower')
+        my_king = tower_healths.get('my_king_tower')
+        
+        cv2.putText(vis_frame, f"L: {my_left if my_left else '????'}", 
+                   (10, y_pos + 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+        cv2.putText(vis_frame, f"K: {my_king if my_king else '????'}", 
+                   (10, y_pos + 60), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+        cv2.putText(vis_frame, f"R: {my_right if my_right else '????'}", 
+                   (10, y_pos + 90), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+        
         # Summary
         ready_count = sum(game_state['cards'])
         cv2.putText(vis_frame, f"Ready: {ready_count}/4", (w - 200, 40),
@@ -465,12 +613,20 @@ class FastDetector:
         cv2.putText(vis_frame, cnn_status, (w - 200, 70),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
         
+        # Tower OCR status
+        tower_status = "Towers: ON" if self.tower_detector and self.tower_detector.enabled else "Towers: OFF"
+        cv2.putText(vis_frame, tower_status, (w - 200, 100),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+        
         # Match state
         cv2.putText(vis_frame, f"State: {game_state['match_state']}", 
                    (10, h - 20), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
         
         # Draw card regions
         self._draw_debug_regions(vis_frame, game_state['cards'], card_names)
+        
+        # Draw tower health regions
+        self._draw_tower_regions(vis_frame, tower_healths)
         
         return vis_frame
     
@@ -502,4 +658,33 @@ class FastDetector:
             if card_names[i]:
                 name_short = card_names[i].replace('_', ' ')[:10]
                 cv2.putText(frame, name_short, (x1 + 5, y2 + 15),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
+    
+    def _draw_tower_regions(self, frame: np.ndarray, tower_healths: Dict[str, Optional[int]]):
+        """Draw tower health detection regions"""
+        h, w = frame.shape[:2]
+        
+        for tower_name, region_coords in config.TOWER_HEALTH_REGIONS.items():
+            x1 = int(region_coords[0] * w)
+            y1 = int(region_coords[1] * h)
+            x2 = int(region_coords[2] * w)
+            y2 = int(region_coords[3] * h)
+            
+            # Ensure valid coordinates
+            x1, x2 = max(0, x1), min(w, x2)
+            y1, y2 = max(0, y1), min(h, y2)
+            
+            # Color based on tower type
+            if 'enemy' in tower_name:
+                color = (0, 0, 255)  # Red for enemy
+            else:
+                color = (0, 255, 0)  # Green for friendly
+            
+            # Draw box
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 1)
+            
+            # Draw health value if available
+            health = tower_healths.get(tower_name)
+            if health is not None:
+                cv2.putText(frame, str(health), (x1 + 2, y1 - 2),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1)
