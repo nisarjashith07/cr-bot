@@ -1,5 +1,51 @@
-card_templates
-card_assets
-logs
-models
-tensorboard_logs
+# Python Bytecode & Cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual Environments
+venv/
+venv*/
+env/
+env*/
+.venv/
+
+# Operating System Files
+.DS_Store
+.DS_Store?
+._*
+Thumbs.db
+ehthumbs.db
+
+# IDE & Editor Configurations
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Training Logs, Checkpoints & Run Outputs
+logs/
+tensorboard_logs/
+runs/
+models/
+training_screenshots/
+tower_health_samples/
+
+# Local & Synthetic Datasets
+yolo_synthetic_dataset/
+cr_digit_dataset_synthetic/
+vision_dataset/
+dataset/
+yolo_troops/
+card_assets/
+card_templates/
+
+# Runtime Dumps & Test Screenshots
+bluestacks_bounds.txt
+bluestacks_capture.jpg
+bluestacks_detected.jpg
+temp_frame.jpg
+test_drop.jpg
+screenshot_*.png
+*.jpg

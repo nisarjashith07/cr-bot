@@ -22,7 +22,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecMonitor
 from stable_baselines3.common.monitor import Monitor
 import config
 
-from ai.environment import ClashRoyaleEnv
+from ai.environment import ClashRoyaleEnv  # Uses the fixed version
 
 
 class TensorboardCallback(BaseCallback):

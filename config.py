@@ -15,9 +15,9 @@ SCRCPY_MAX_FPS = 60
 SCRCPY_CODEC = 'h264'
 
 # Capture Settings - OPTIMIZED FOR SPEED
-TARGET_FPS = 30  # AI decision frequency (lowered from 30 for stability)
-CAPTURE_FPS = 30  # Screen capture frequency (lowered from 60 to reduce load)
-FRAME_SKIP = 1    # Process every frame (was 2)
+TARGET_FPS = 15  # AI decision frequency
+CAPTURE_FPS = 15  # Screen capture frequency
+FRAME_SKIP = 2    # Process every 2nd frame
 
 # AI Processing
 AI_INPUT_SIZE = (256, 256)  # Resize frames to this for AI
@@ -26,7 +26,6 @@ USE_GPU = True  # Use M4 GPU acceleration
 # Game State Detection Regions (normalized 0-1)
 # UPDATE THESE WITH YOUR CALIBRATED VALUES!
 ELIXIR_REGION = (0.247, 0.946, 0.337, 0.985)
-
 CARD_REGIONS = [
     (0.222, 0.820, 0.392, 0.948),  # Card 1
     (0.417, 0.820, 0.580, 0.948),  # Card 2
@@ -34,17 +33,20 @@ CARD_REGIONS = [
     (0.790, 0.820, 0.955, 0.948),  # Card 4
 ]
 
-ARENA_REGION = (0.000, 0.100, 1.000, 0.806)
+# Updated Arena Region from calibration
+ARENA_REGION = (0.04, 0.13, 0.96, 0.76)
 
 # Arena Boundaries in Pixels (calculated from ARENA_REGION)
-ARENA_LEFT = int(ARENA_REGION[0] * SCREEN_WIDTH)    # 0
-ARENA_TOP = int(ARENA_REGION[1] * SCREEN_HEIGHT)    # 72
-ARENA_RIGHT = int(ARENA_REGION[2] * SCREEN_WIDTH)   # 1280
-ARENA_BOTTOM = int(ARENA_REGION[3] * SCREEN_HEIGHT) # 580
+ARENA_LEFT = int(ARENA_REGION[0] * SCREEN_WIDTH)    # 51
+ARENA_TOP = int(ARENA_REGION[1] * SCREEN_HEIGHT)    # 94
+ARENA_RIGHT = int(ARENA_REGION[2] * SCREEN_WIDTH)   # 1229
+ARENA_BOTTOM = int(ARENA_REGION[3] * SCREEN_HEIGHT) # 547
 
-# Arena Grid (for discrete action space)
-GRID_ROWS = 8
-GRID_COLS = 4
+# Updated Arena Grid from calibration
+GRID_COLS = 66
+GRID_ROWS = 107
+GRID_SQUARE_WIDTH = 0.015151515151515152
+GRID_SQUARE_HEIGHT = 0.00588785046728972
 
 # RL Training Settings
 LEARNING_RATE = 3e-4
@@ -73,11 +75,40 @@ SCRCPY_BUFFER_SIZE = 10**8  # 100MB buffer
 SCRCPY_DISPLAY_BUFFER = 0  # No display buffer
 SCRCPY_ENCODER_NAME = None  # Use default encoder
 
+# UI buttons (normalized 0-1 centres), tapped via ADB so the bot works with
+# the emulator window in the BACKGROUND. These replace the old BlueStacks
+# keyboard shortcuts, which only worked when the window had host focus.
+#
+# 'play_again' / 'ok' were read off a real match-end screen (1440x2560).
+# 'battle' still needs calibrating from a home-screen frame:
+#     python3 vision/vision_debug.py --device <device>   (press 's' to save)
+UI_BUTTONS = {
+    'play_again': (0.347, 0.908),
+    'ok':         (0.653, 0.908),
+    'battle':     (0.504, 0.758),   # measured on the home screen
+}
+
+# Tower HEALTH BAR regions (normalized 0-1), used by vision/tower_health.py.
+#
+# These are NOT crops of the HP number - they span each health bar's full
+# 0% -> 100% horizontal extent, so "rightmost coloured column / width" gives
+# the health percentage directly. Calibrated 2026-07-23 by auto-detecting the
+# coloured bars on live 1440x2560 frames; see vision/tower_health.py.
+#
+# Re-calibrate with:  python3 vision/vision_debug.py --device <device>
 TOWER_HEALTH_REGIONS = {
-    'my_left_tower': (0.190, 0.630, 0.280, 0.655), # ✓
-    'my_right_tower': (0.720, 0.630, 0.795, 0.655), # ✓
-    'my_king_tower': (0.460, 0.765, 0.555, 0.785), # ✓
-    'enemy_left_tower': (0.190, 0.160, 0.285, 0.185), # ✓
-    'enemy_right_tower': (0.725, 0.160, 0.805, 0.185), # ✓
-    'enemy_king_tower': (0.475, 0.050, 0.555, 0.075), # ✓
+    # Each region spans the bar TRACK exactly: left edge = 0% (just after the
+    # level badge), right edge = 100%. Measured off full-health bars so fill %
+    # is accurate across the whole range, not just when full.
+    'my_left_tower':     (0.200, 0.614, 0.312, 0.634),
+    'my_right_tower':    (0.722, 0.614, 0.836, 0.634),
+    'my_king_tower':     (0.446, 0.750, 0.600, 0.784),
+    'enemy_left_tower':  (0.198, 0.134, 0.313, 0.159),
+    'enemy_right_tower': (0.722, 0.134, 0.837, 0.159),
+    # Search band for the enemy king bar. Measured 2026-07-24 off an activated
+    # king: the bar sits at y[0.031-0.041], x[0.445-0.589] - much higher than a
+    # naive mirror of your king would suggest (CR's angled camera foreshortens
+    # the top). The band gives margin above/below; tower_health.py scans it to
+    # LOCATE the bar whenever the king is activated.
+    'enemy_king_tower':  (0.446, 0.022, 0.600, 0.060),
 }

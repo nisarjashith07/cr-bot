@@ -182,76 +182,62 @@ class ScrcpyCapture(BaseCapture):
             return False
     
     def _auto_detect_window(self) -> bool:
-        """Try to auto-detect scrcpy window position"""
+        """Try to auto-detect scrcpy window position (Windows)"""
         try:
-            if sys.platform == 'darwin':  # macOS
-                # Give window more time to appear
-                time.sleep(2)
+            import pygetwindow as gw
+            import ctypes
+            
+            # Make process DPI aware so pygetwindow returns physical pixels instead of scaled logical pixels!
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except:
+                pass
+            
+            # Give window time to appear
+            time.sleep(2)
+            
+            windows = gw.getWindowsWithTitle('ClashRoyaleBot')
+            if not windows:
+                for win in gw.getAllWindows():
+                    if 'ClashRoyaleBot' in win.title:
+                        windows = [win]
+                        break
+                        
+            if windows:
+                win = windows[0]
                 
-                # Use AppleScript to get window position
-                script = '''
-                tell application "System Events"
-                    tell (first process whose name contains "scrcpy")
-                        set windowPosition to position of window 1
-                        set windowSize to size of window 1
-                        return {item 1 of windowPosition, item 2 of windowPosition, item 1 of windowSize, item 2 of windowSize}
-                    end tell
-                end tell
-                '''
-                result = subprocess.run(
-                    ['osascript', '-e', script],
-                    capture_output=True,
-                    text=True,
-                    timeout=5
-                )
+                # Standard Windows 10/11 title bar and border offsets
+                border_x = 8
+                title_y = 31
+                border_bottom = 8
                 
-                if result.returncode == 0:
-                    # Parse position: "x, y, width, height"
-                    values = [int(x.strip()) for x in result.stdout.strip().split(',')]
-                    self.window_region = {
-                        'left': values[0],
-                        'top': values[1],
-                        'width': values[2],
-                        'height': values[3]
-                    }
-                    print(f"✅ Window detected at: {self.window_region}")
-                    return True
-                else:
-                    print(f"AppleScript failed: {result.stderr}")
-            
-            # Fallback: Manual positioning
-            print("\n⚠️  Auto-detection failed. Please position the window manually.")
-            print("Move the scrcpy window to the top-left of your screen.")
-            input("Press Enter when the window is positioned...")
-            
-            # Use default position (top-left)
-            self.window_region = {
-                'left': 0,
-                'top': 100,  # Account for menu bar
-                'width': self.max_size,
-                'height': int(self.max_size * 16 / 9)  # Assume 16:9
-            }
-            
-            print(f"Using region: {self.window_region}")
-            print("If this doesn't work, you can manually adjust it in the code.")
-            
-            return True
-            
-        except Exception as e:
-            print(f"Auto-detection error: {e}")
-            
-            # Last resort: Ask user
-            print("\n⚠️  Could not auto-detect window.")
-            print("Using default position. You may need to adjust.")
-            
+                self.window_region = {
+                    'left': win.left + border_x,
+                    'top': win.top + title_y,
+                    'width': win.width - (border_x * 2),
+                    'height': win.height - title_y - border_bottom
+                }
+                print(f"[OK] Window detected at: {self.window_region}")
+                return True
+                
+            print("\n[WARNING] Auto-detection failed. 'ClashRoyaleBot' window not found.")
+            print("Using default position (top-left).")
             self.window_region = {
                 'left': 0,
                 'top': 100,
                 'width': self.max_size,
                 'height': int(self.max_size * 16 / 9)
             }
+            return True
             
-            return True  # Return true anyway and let user adjust
+        except ImportError:
+            print("\n[WARNING] pygetwindow not installed. Run: pip install pygetwindow")
+            self.window_region = { 'left': 0, 'top': 100, 'width': self.max_size, 'height': int(self.max_size * 16 / 9) }
+            return True
+        except Exception as e:
+            print(f"Auto-detection error: {e}")
+            self.window_region = { 'left': 0, 'top': 100, 'width': self.max_size, 'height': int(self.max_size * 16 / 9) }
+            return True
     
     def _capture_loop(self):
         """Background thread that continuously captures frames"""

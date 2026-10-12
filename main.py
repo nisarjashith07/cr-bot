@@ -28,9 +28,10 @@ def run_realtime_demo():
     print(f"Codec: {config.SCRCPY_CODEC}")
     
     # Initialize capture
-    capture = ADBScreenCapture(
+    capture = ScrcpyCapture(
         device=config.ADB_DEVICE,
-        target_fps=15  # Reasonable for ADB method
+        target_fps=config.CAPTURE_FPS,
+        max_size=config.SCRCPY_MAX_SIZE
     )
     
     # Initialize controller
@@ -106,7 +107,9 @@ def run_realtime_demo():
                         cv2.putText(info_frame, f"Grid: {config.GRID_ROWS}x{config.GRID_COLS}",
                                    (10, 140), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 255), 2)
                     
-                    cv2.imshow("Clash Royale Bot", info_frame)
+                    # Zoom out by scaling the frame to half size (fit on standard screens)
+                    display_frame = cv2.resize(info_frame, (w // 2, h // 2))
+                    cv2.imshow("Clash Royale Bot", display_frame)
                     frame_count += 1
                     
                 except Exception as e:
@@ -265,9 +268,9 @@ def quick_test():
     print("\n1. Testing ADB connection...")
     try:
         controller = ADBController(config.ADB_DEVICE)
-        print("✅ ADB connected")
+        print("[OK] ADB connected")
     except Exception as e:
-        print(f"❌ ADB failed: {e}")
+        print(f"[ERROR] ADB failed: {e}")
         return
     
     print("\n2. Testing scrcpy capture...")
@@ -275,7 +278,7 @@ def quick_test():
     
     try:
         capture.start()
-        print("✅ Scrcpy started")
+        print("[OK] Scrcpy started")
         
         print("\n3. Capturing test frame...")
         frame = capture.capture_frame()
@@ -291,7 +294,7 @@ def quick_test():
         print("\nYou're ready to use the bot!")
         
     except Exception as e:
-        print(f"\n❌ Test failed: {e}")
+        print(f"\n[ERROR] Test failed: {e}")
         import traceback
         traceback.print_exc()
     finally:
