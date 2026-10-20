@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from capture.scrcpy_capture import ScrcpyCapture
 from control.adb_controller import ADBController
 from vision.fast_detector import FastDetector
+from utils.logger import game_logger
 import config
 
 # ============================================================
@@ -89,6 +90,80 @@ CARD_COSTS = {
 }
 
 
+def normalize_card_name(name: str) -> str:
+    """Normalize raw detector card strings (e.g. 'BOMBTOWERCARD' -> 'bomb_tower', 'VALKYRIECARDEVOLUTION' -> 'valkyrie')"""
+    if not name:
+        return 'unknown'
+    clean = str(name).lower().replace('card', '').replace('evolution', '').replace(' ', '_').strip()
+    alias_map = {
+        'bombtower': 'bomb_tower',
+        'babydragon': 'baby_dragon',
+        'battleram': 'battle_ram',
+        'cannoncart': 'cannon_cart',
+        'darkprince': 'dark_prince',
+        'dartgoblin': 'dart_goblin',
+        'electrogiant': 'electro_giant',
+        'electrospirit': 'electro_spirit',
+        'electrowizard': 'electro_wizard',
+        'elixircollector': 'elixir_collector',
+        'elixirgolem': 'elixir_golem',
+        'firespirit': 'fire_spirit',
+        'flyingmachine': 'flying_machine',
+        'giantbarbarians': 'barbarians',
+        'giantskeleton': 'giant_skeleton',
+        'giantsnowball': 'giant_snowball',
+        'goblinbarrel': 'goblin_barrel',
+        'goblincage': 'goblin_cage',
+        'goblindrill': 'goblin_drill',
+        'goblingang': 'goblin_gang',
+        'goblingiant': 'goblin_giant',
+        'goblinhut': 'goblin_hut',
+        'healspirit': 'heal_spirit',
+        'hogrider': 'hog_rider',
+        'icegolem': 'ice_golem',
+        'icespirit': 'ice_spirit',
+        'icewizard': 'ice_wizard',
+        'infernodragon': 'inferno_dragon',
+        'infernotower': 'inferno_tower',
+        'lavahound': 'lava_hound',
+        'magicarcher': 'magic_archer',
+        'megaknight': 'mega_knight',
+        'megaminion': 'mega_minion',
+        'minipekka': 'mini_pekka',
+        'minionhorde': 'minion_horde',
+        'motherwitch': 'mother_witch',
+        'nightwitch': 'night_witch',
+        'ramrider': 'ram_rider',
+        'royaldelivery': 'royal_delivery',
+        'royalgiant': 'royal_giant',
+        'royalhogs': 'royal_hogs',
+        'royalrecruits': 'royal_recruits',
+        'skeletonarmy': 'skeleton_army',
+        'skeletonbarrel': 'skeleton_barrel',
+        'skeletondragons': 'skeleton_dragons',
+        'speargoblins': 'spear_goblins',
+        'thelog': 'the_log',
+        'log': 'the_log',
+        'threemusketeers': 'three_musketeers',
+        'wallbreakers': 'wall_breakers',
+        'xbow': 'x_bow'
+    }
+    return alias_map.get(clean, clean)
+
+
+def get_card_cost(card_name: str) -> int:
+    """Get accurate elixir cost for a card name"""
+    norm = normalize_card_name(card_name)
+    return CARD_COSTS.get(norm, 3)
+
+
+BUILDING_CARDS = {
+    'bomb_tower', 'cannon', 'tesla', 'inferno_tower', 'tombstone',
+    'elixir_collector', 'goblin_cage', 'goblin_hut', 'barbarian_hut',
+    'furnace', 'mortar', 'x_bow', 'goblin_drill'
+}
+
+
 class ScreenshotCollector:
     """Collects 5 evenly-spaced screenshots per episode for YOLO training"""
     
@@ -131,8 +206,7 @@ class ScreenshotCollector:
         interval = max_steps // self.screenshots_per_episode
         self.screenshot_steps = [interval * (i + 1) for i in range(self.screenshots_per_episode)]
         
-        print(f"\n📸 Screenshot Collector: Episode {self.episode_count}")
-        print(f"   Will capture at steps: {self.screenshot_steps}")
+        game_logger.log(f"[SCREENSHOT] Episode {self.episode_count} screenshot intervals calculated: {self.screenshot_steps}")
     
     def should_capture(self, current_step: int) -> bool:
         """Check if we should capture screenshot at this step"""
@@ -279,27 +353,40 @@ class TowerHealthAdapter:
         }
 
 
+SPELL_CARDS = {
+    'arrows', 'fireball', 'zap', 'the_log', 'rocket', 'lightning', 'poison',
+    'freeze', 'tornado', 'earthquake', 'giant_snowball'
+}
+
+
 class RewardCalculator:
-    """Enhanced reward calculator with card tracking - NO VICTORY/LOSS REWARDS"""
+    """Enhanced reward calculator prioritizing defense, positive elixir trades, and strict anti-spam"""
     
     def __init__(self):
-        # Tower damage rewards (MAIN GOAL - Increased)
-        self.REWARD_ENEMY_TOWER_DAMAGE = 35.0
-        self.REWARD_OWN_TOWER_DAMAGE = -75.0  # HEAVILY prioritize defense!
+        # Tower damage rewards (Main objective with noise deadband)
+        self.REWARD_ENEMY_TOWER_DAMAGE = 40.0
+        self.REWARD_OWN_TOWER_DAMAGE = -100.0  # HEAVY penalty for tower damage - DEFENSE IS TOP PRIORITY
         
-        # Action rewards
-        self.REWARD_CARD_PLACEMENT = 0.0
-        self.REWARD_WASTED_ACTION = -2.0
+        # Defense rewards
+        self.REWARD_TROOP_KILLED = 50.0        # Rewarding neutralizing enemy troops
+        self.REWARD_DEFENSIVE_PLACEMENT = 20.0  # Placing on friendly side to counter attacking threats
+        self.REWARD_CLEAN_DEFENSE = 35.0       # Neutralizing an enemy wave with 0 damage to towers
         
-        # Elixir management
-        self.REWARD_ELIXIR_ADVANTAGE = 0.5
-        self.REWARD_ELIXIR_WASTE = -3.0
-        self.REWARD_OVERCOMMIT = -15.0  # Heavy penalty for spamming to 0 elixir
+        # Action rewards and penalties
+        self.REWARD_WASTED_ACTION = -5.0
+        
+        # Anti-spam & tactical penalties
+        self.REWARD_WASTED_SPELL = -35.0       # Casting damage spell into empty air with no targets
+        self.REWARD_UNPROVOKED_SPAM = -15.0    # Recklessly deploying at low elixir when no enemies exist
+        self.REWARD_RAPID_SPAM = -15.0         # Spamming consecutive cards without tactical delay
+        self.REWARD_OVERCOMMIT = -25.0         # Dumping elixir down to 0-1
+        self.REWARD_DEFENSELESSNESS = -40.0    # Emptying elixir while enemy troops are actively attacking
+        self.REWARD_ELIXIR_WASTE = -6.0        # Leaking resources at 10.0 elixir
         
         # Strategic bonuses
         self.REWARD_CARD_VARIETY = 1.0
+        self.REWARD_CONSERVE_ELIXIR = 0.5      # Positive reinforcement for deliberate elixir banking
         self.REWARD_TIMEOUT = -50.0
-        self.REWARD_TROOP_KILLED = 30.0  # Tripled reward for killing troops to heavily incentivize defense
         
         # State tracking
         self.last_tower_health = None
@@ -308,7 +395,9 @@ class RewardCalculator:
         self.cards_played = 0
         self.failed_placements = 0
         self.cards_used_this_episode = set()
-        self.recent_card_plays = []
+        self.last_card_play_step = -100
+        self.last_enemy_count = 0
+        self.defending_active_wave = False
     
     def calculate_reward(
         self,
@@ -319,53 +408,45 @@ class RewardCalculator:
         max_steps: int,
         is_waiting: bool = False
     ) -> float:
-        """Calculate reward with card awareness - EXCLUDES victory/loss rewards"""
+        """Calculate reward with tactical defense and anti-spam verification"""
         reward = 0.0
         
-        # Tower damage rewards (MAIN LEARNING SIGNAL)
+        # 1. TOWER DAMAGE WITH DEADBAND (Filters out sub-2.0% optical noise)
         tower_health = game_state.get('tower_health', {})
-
-        # Only trust tower health while actually in a match. On menus and
-        # match-end screens no health bars are visible, and treating that as
-        # "all towers destroyed" would inject a huge bogus reward.
         health_valid = game_state.get('tower_healths_valid', True)
 
         if self.last_tower_health and tower_health and health_valid:
-            # Enemy damage (GOOD!)
-            enemy_damage = 0
-            enemy_king_dmg = (self.last_tower_health.get('enemy_king', 100) - 
-                            tower_health.get('enemy_king', 100))
-            enemy_damage += enemy_king_dmg
+            # Enemy tower damage
+            e_k_dmg = self.last_tower_health.get('enemy_king', 100) - tower_health.get('enemy_king', 100)
+            e_l_dmg = self.last_tower_health.get('enemy_left', 100) - tower_health.get('enemy_left', 100)
+            e_r_dmg = self.last_tower_health.get('enemy_right', 100) - tower_health.get('enemy_right', 100)
+            enemy_damage = max(0.0, e_k_dmg) + max(0.0, e_l_dmg) + max(0.0, e_r_dmg)
             
-            enemy_left_dmg = (self.last_tower_health.get('enemy_left', 100) -
-                            tower_health.get('enemy_left', 100))
-            enemy_right_dmg = (self.last_tower_health.get('enemy_right', 100) -
-                             tower_health.get('enemy_right', 100))
-            
-            enemy_damage += enemy_left_dmg + enemy_right_dmg
-            
-            if enemy_damage > 0:
+            # Deadband: only reward genuine damage events (>= 2.0%)
+            if enemy_damage >= 2.0:
                 reward += enemy_damage * self.REWARD_ENEMY_TOWER_DAMAGE
-                print(f"💥 Enemy damage: {enemy_damage:.1f}% → +{enemy_damage * self.REWARD_ENEMY_TOWER_DAMAGE:.1f}")
+                rem = (tower_health.get('enemy_left', 100) + tower_health.get('enemy_king', 100) + tower_health.get('enemy_right', 100)) / 3.0
+                game_logger.damage_event("Enemy Towers", enemy_damage, rem, enemy_damage * self.REWARD_ENEMY_TOWER_DAMAGE)
+                self.last_tower_health['enemy_king'] = tower_health.get('enemy_king', 100)
+                self.last_tower_health['enemy_left'] = tower_health.get('enemy_left', 100)
+                self.last_tower_health['enemy_right'] = tower_health.get('enemy_right', 100)
             
-            # Own damage (BAD!)
-            own_damage = 0
-            own_king_dmg = (self.last_tower_health.get('own_king', 100) -
-                          tower_health.get('own_king', 100))
-            own_damage += own_king_dmg
+            # Own tower damage
+            o_k_dmg = self.last_tower_health.get('own_king', 100) - tower_health.get('own_king', 100)
+            o_l_dmg = self.last_tower_health.get('own_left', 100) - tower_health.get('own_left', 100)
+            o_r_dmg = self.last_tower_health.get('own_right', 100) - tower_health.get('own_right', 100)
+            own_damage = max(0.0, o_k_dmg) + max(0.0, o_l_dmg) + max(0.0, o_r_dmg)
             
-            own_left_dmg = (self.last_tower_health.get('own_left', 100) -
-                          tower_health.get('own_left', 100))
-            own_right_dmg = (self.last_tower_health.get('own_right', 100) -
-                           tower_health.get('own_right', 100))
-            
-            own_damage += own_left_dmg + own_right_dmg
-            
-            if own_damage > 0:
+            # Deadband: only penalize genuine damage events (>= 2.0%)
+            if own_damage >= 2.0:
                 reward += own_damage * self.REWARD_OWN_TOWER_DAMAGE
-                print(f"🔴 Own damage: {own_damage:.1f}% → {own_damage * self.REWARD_OWN_TOWER_DAMAGE:.1f}")
+                rem = (tower_health.get('own_left', 100) + tower_health.get('own_king', 100) + tower_health.get('own_right', 100)) / 3.0
+                game_logger.damage_event("Friendly Towers", own_damage, rem, own_damage * self.REWARD_OWN_TOWER_DAMAGE)
+                self.last_tower_health['own_king'] = tower_health.get('own_king', 100)
+                self.last_tower_health['own_left'] = tower_health.get('own_left', 100)
+                self.last_tower_health['own_right'] = tower_health.get('own_right', 100)
         
-        if tower_health and health_valid:
+        elif tower_health and health_valid:
             self.last_tower_health = {
                 'own_king': tower_health.get('own_king', 100),
                 'own_left': tower_health.get('own_left', 100),
@@ -375,20 +456,26 @@ class RewardCalculator:
                 'enemy_right': tower_health.get('enemy_right', 100)
             }
         
-        # Removed the +0.5 per step reward for having troops alive. 
-        # This was causing the bot to spam troops just to harvest passive points at 60 FPS!
+        # 2. ENEMY THREAT TRACKING & DEFENSE REWARDS
+        enemy_troops = game_state.get('enemy_troops', [])
+        enemy_count = len(enemy_troops)
         
-        enemy_count = game_state.get('troop_count_enemy', 0)
-        if hasattr(self, 'last_enemy_count'):
-            troops_killed = self.last_enemy_count - enemy_count
-            if troops_killed > 0:
-                # Reward killing troops!
-                # Efficiency multiplier: +5% reward for every drop of elixir we currently hold.
-                # If we kill their push while we still have 10 elixir, it's a massive +150% reward!
-                efficiency_multiplier = 1.0 + (self.last_elixir * 0.05)
-                kill_reward = (troops_killed * self.REWARD_TROOP_KILLED) * efficiency_multiplier
-                reward += kill_reward
-                print(f"🗡️ Killed {troops_killed} enemy troops! (Efficiency: {efficiency_multiplier:.2f}x) → +{kill_reward:.1f}")
+        if enemy_count > 0:
+            self.defending_active_wave = True
+        
+        troops_killed = self.last_enemy_count - enemy_count
+        if troops_killed > 0:
+            # Positive elixir trade multiplier: +5% reward per current elixir held
+            efficiency_multiplier = 1.0 + (self.last_elixir * 0.05)
+            kill_reward = (troops_killed * self.REWARD_TROOP_KILLED) * efficiency_multiplier
+            reward += kill_reward
+            game_logger.defense_event(troops_killed, efficiency_multiplier, kill_reward)
+            
+            # Clean defense bonus: whole enemy wave wiped out without tower damage
+            if enemy_count == 0 and self.defending_active_wave:
+                self.defending_active_wave = False
+                reward += self.REWARD_CLEAN_DEFENSE
+                game_logger.log(f"[DEFENSE] Clean defense: Enemy threat neutralized with 0 tower damage (+{self.REWARD_CLEAN_DEFENSE:.1f})")
                 
         self.last_enemy_count = enemy_count
 
@@ -396,81 +483,99 @@ class RewardCalculator:
         if episode_steps >= max_steps:
             reward += self.REWARD_TIMEOUT
         
-        # Action success/failure with card tracking
+        # 3. ACTION VERIFICATION: DEFENSE VS RANDOM SPAM
+        current_elixir = game_state.get('elixir', 0)
+        
         if is_waiting:
-            # If the bot purposefully chose to wait, give it a tiny reward if it has low elixir,
-            # or just 0 so it learns to save up.
-            if self.last_elixir < 10:
-                reward += 0.5  # Positive reinforcement for saving elixir!
-            pass
+            # Positive reinforcement for deliberate elixir banking:
+            # When conserving elixir towards MIN_ATTACK_ELIXIR with zero enemy threats
+            min_attack = getattr(config, 'MIN_ATTACK_ELIXIR', 8)
+            if enemy_count == 0 and current_elixir < min_attack:
+                reward += self.REWARD_CONSERVE_ELIXIR
         elif action_successful:
-            reward += self.REWARD_CARD_PLACEMENT
             self.cards_played += 1
+            card_idx, grid_row, grid_col = action[0], action[1], action[2]
+            card_names = game_state.get('card_names', [])
+            card_name = card_names[card_idx] if card_idx < len(card_names) and card_names[card_idx] else 'unknown'
+            card_cost = get_card_cost(card_name)
+            norm_name = normalize_card_name(card_name)
             
-            # Track card usage
-            if len(action) >= 1:
-                card_idx = action[0]
-                card_names = game_state.get('card_names', [])
+            # Rapid consecutive card spam penalty (punish dumping entire hand in 1-2 steps)
+            steps_since_last = episode_steps - self.last_card_play_step
+            if steps_since_last <= 2:
+                reward += self.REWARD_RAPID_SPAM
+                game_logger.tactical_penalty("Rapid Spam Guard", f"Spammed card immediately ({steps_since_last} steps since last)", self.REWARD_RAPID_SPAM)
+            self.last_card_play_step = episode_steps
+
+            # Check card variety
+            self.cards_used_this_episode.add(card_name)
+            if len(self.cards_used_this_episode) >= 3:
+                reward += self.REWARD_CARD_VARIETY
+            
+            # SPELL ACCURACY CHECK: Blind spell vs targeted spell
+            is_spell = norm_name in SPELL_CARDS
+            if is_spell:
+                # Calculate target pixel location in screen space
+                ax1, ay1, ax2, ay2 = config.ARENA_REGION
+                target_norm_x = ax1 + (grid_col + 0.5) * (ax2 - ax1) / config.GRID_COLS
+                target_norm_y = ay1 + (grid_row + 0.5) * (ay2 - ay1) / config.GRID_ROWS
+                target_px_x = target_norm_x * config.SCREEN_WIDTH
+                target_px_y = target_norm_y * config.SCREEN_HEIGHT
                 
-                if card_idx < len(card_names) and card_names[card_idx]:
-                    card_name = card_names[card_idx]
-                    self.cards_used_this_episode.add(card_name)
-                    
-                    # Reward variety
-                    if len(self.cards_used_this_episode) >= 3:
-                        reward += self.REWARD_CARD_VARIETY
-                        print(f"🎨 Card variety bonus! Used: {self.cards_used_this_episode}")
-                    
-                    # Track for analysis
-                    card_cost = CARD_COSTS.get(card_name, 3)
-                    
-                    # MASSIVE SPAM PENALTY: Cost * -4.0!
-                    # A 4-elixir fireball now costs -16.0 reward!
-                    # It MUST kill an enemy troop (+10) or deal tower damage (+35) to break even.
-                    spam_penalty = card_cost * -4.0
-                    reward += spam_penalty
-                    print(f"💸 Spent {card_cost} elixir on {card_name} (Spam penalty: {spam_penalty:.1f})")
-                    
-                    self.recent_card_plays.append({
-                        'step': episode_steps,
-                        'card': card_name,
-                        'cost': card_cost
-                    })
-                    
-                    if len(self.recent_card_plays) > 5:
-                        self.recent_card_plays.pop(0)
-            
-            # Penalize overcommitting (playing cards when almost out of elixir)
-            if self.last_elixir <= 2:
+                # Spell hits an enemy tower (top 28 rows of arena)
+                hits_tower = (grid_row <= 28)
+                # Spell hits enemy troops (within blast radius of ~160 px)
+                hits_troops = any(
+                    np.hypot(target_px_x - t['center'][0], target_px_y - t['center'][1]) < 160
+                    for t in enemy_troops
+                ) if enemy_troops else False
+                
+                if not hits_tower and not hits_troops:
+                    # BLIND SPELL PENALTY: Threw spell into empty space with zero targets
+                    reward += self.REWARD_WASTED_SPELL
+                    game_logger.tactical_penalty("Wasted Spell", f"Cast {card_name.upper()} into empty space with no targets nearby", self.REWARD_WASTED_SPELL)
+                else:
+                    if hits_troops:
+                        reward += 15.0
+                        game_logger.log(f"[DEFENSE] Defensive spell on target: {card_name.upper()} hit enemy troops (+15.0)")
+            else:
+                # TROOP DEPLOYMENT: Defense vs unprovoked low-elixir spam
+                if enemy_count > 0:
+                    # Defensive deployment on friendly half of arena (grid_row >= 45)
+                    if grid_row >= 45:
+                        reward += self.REWARD_DEFENSIVE_PLACEMENT
+                        game_logger.log(f"[DEFENSE] Defensive placement: {card_name.upper()} deployed on own side to counter threat (+{self.REWARD_DEFENSIVE_PLACEMENT:.1f})")
+                else:
+                    # Unprovoked spam: playing cards at low elixir when arena is completely empty
+                    min_attack = getattr(config, 'MIN_ATTACK_ELIXIR', 8)
+                    if current_elixir < min_attack:
+                        reward += self.REWARD_UNPROVOKED_SPAM
+                        game_logger.tactical_penalty("Unprovoked Spam", f"Played {card_name.upper()} at {current_elixir} elixir into an empty arena instead of saving for push ({min_attack}+)", self.REWARD_UNPROVOKED_SPAM)
+
+            # Overcommit / Defenselessness checks
+            elixir_after = max(0, current_elixir - card_cost)
+            if elixir_after <= 1:
                 reward += self.REWARD_OVERCOMMIT
-                print(f"⚠️  Overcommit penalty: Spammed card at {self.last_elixir} elixir")
+                game_logger.tactical_penalty("Overcommit Guard", f"Played card dropping to critical elixir ({elixir_after})", self.REWARD_OVERCOMMIT)
                 
-            # PENALIZE DEFENSELESSNESS: If we play a card that drops us to <3 elixir
-            # while enemy troops are on the board, MASSIVE penalty!
-            if enemy_count > 0 and self.last_elixir < 3:
-                defenseless_penalty = -25.0
-                reward += defenseless_penalty
-                print(f"🚨 DEFENSELESS PENALTY: Dropped to {self.last_elixir} elixir while {enemy_count} enemy troops are alive! ({defenseless_penalty:.1f})")
+            if enemy_count > 0 and elixir_after < 3:
+                reward += self.REWARD_DEFENSELESSNESS
+                game_logger.tactical_penalty("Defenselessness", f"Left with {elixir_after} elixir while {enemy_count} enemy troops are attacking", self.REWARD_DEFENSELESSNESS)
                 
         else:
             reward += self.REWARD_WASTED_ACTION
             self.failed_placements += 1
         
-        # Elixir management
-        current_elixir = game_state.get('elixir', 0)
-        
+        # 4. ELIXIR CONSERVATION & LEAKAGE (No hardcoded range points)
         if current_elixir >= 10:
             self.elixir_leak_counter += 1
-            if self.elixir_leak_counter > 3:
+            if self.elixir_leak_counter >= 3:
                 reward += self.REWARD_ELIXIR_WASTE
+                game_logger.tactical_penalty("Elixir Leak", "Elixir capped at 10.0 without playing", self.REWARD_ELIXIR_WASTE)
         else:
             self.elixir_leak_counter = 0
         
-        if 3 <= current_elixir <= 7:
-            reward += self.REWARD_ELIXIR_ADVANTAGE
-        
         self.last_elixir = current_elixir
-        
         return reward
     
     def get_stats(self) -> Dict:
@@ -544,6 +649,11 @@ class ClashRoyaleEnv(gym.Env):
         self.episode_steps = 0
         self.episode_reward = 0
         self.max_episode_steps = 1000
+        
+        # Tactical pacing & macro tracking
+        self.last_card_play_step = -100
+        self.last_card_play_time = 0.0
+        self.last_pacing_log_time = 0.0
         
         # Action space
         if action_type == 'grid':
@@ -635,7 +745,7 @@ class ClashRoyaleEnv(gym.Env):
                 enable_troops=True
             )
             
-            print("✅ Components ready with card detection enabled")
+            game_logger.log("Environment components initialized with card detector")
     
     def reset(self, seed=None, options=None):
         """Reset environment"""
@@ -645,6 +755,9 @@ class ClashRoyaleEnv(gym.Env):
         
         self.episode_steps = 0
         self.episode_reward = 0
+        self.last_card_play_step = -100
+        self.last_card_play_time = 0.0
+        self.last_pacing_log_time = 0.0
         self.reward_calculator.reset()
 
         # Clear tower-health smoothing/monotonic state, otherwise health stays
@@ -678,19 +791,127 @@ class ClashRoyaleEnv(gym.Env):
         adapted['tower_health'] = self.tower_health_adapter.convert(tower_healths)
         return adapted
     
+    def _tactical_action_filter(self, raw_action, game_state: Dict) -> tuple:
+        """
+        Tactical Macro Action Gate:
+        Enforces deliberate play, elixir conservation, defensive priority, and anti-spam discipline.
+        
+        Returns:
+            tactical_action: (card_idx, grid_row, grid_col)
+            is_waiting: bool
+            is_tactical_play: bool
+            reason: str
+        """
+        now = time.time()
+        current_elixir = game_state.get('elixir', 0) if game_state else 0
+        enemy_troops = game_state.get('enemy_troops', []) if game_state else []
+        enemy_count = len(enemy_troops)
+        
+        # 1. If agent explicitly chose WAIT action (action[0] == self.n_cards)
+        if self.action_type == 'grid' and raw_action[0] == self.n_cards:
+            return raw_action, True, True, "explicit_wait"
+            
+        card_idx = int(raw_action[0])
+        grid_row = int(raw_action[1])
+        grid_col = int(raw_action[2])
+        
+        # Card slot validity check
+        cards_available = game_state.get('cards', [False] * 4) if game_state else [False] * 4
+        if card_idx < len(cards_available) and not cards_available[card_idx]:
+            # Card not available in hand
+            return (self.n_cards, 0, 0), True, False, "card_unavailable"
+            
+        card_names = game_state.get('card_names', ['unknown'] * 4) if game_state else ['unknown'] * 4
+        card_name = card_names[card_idx] if card_idx < len(card_names) and card_names[card_idx] else 'unknown'
+        norm_name = normalize_card_name(card_name)
+        card_cost = get_card_cost(card_name)
+        
+        # 2. AFFORDABILITY CHECK
+        # Can we afford this card?
+        if current_elixir < card_cost:
+            # Cannot afford -> Convert to WAIT so we don't spam ADB taps
+            return (self.n_cards, 0, 0), True, False, f"cannot_afford ({current_elixir}/{card_cost} elixir)"
+            
+        # 3. TACTICAL PACING COOLDOWN (Anti-Rapid Spam)
+        # Prevent rapid hand dumping (must wait at least CARD_COOLDOWN_SECONDS between card plays)
+        time_since_last = now - self.last_card_play_time
+        steps_since_last = self.episode_steps - self.last_card_play_step
+        cooldown_threshold = getattr(config, 'CARD_COOLDOWN_SECONDS', 1.5)
+        
+        if time_since_last < cooldown_threshold and steps_since_last <= 3:
+            # Allow break of cooldown ONLY for urgent multi-unit emergency defense
+            if enemy_count < 2:
+                return (self.n_cards, 0, 0), True, False, f"cooldown_active ({time_since_last:.1f}s < {cooldown_threshold:.1f}s)"
+
+        # 4. THREAT & ELIXIR CONSERVATION GATE
+        min_attack_elixir = getattr(config, 'MIN_ATTACK_ELIXIR', 8)
+        
+        if enemy_count == 0:
+            # Quiet arena: ZERO enemy troops on board
+            if current_elixir < min_attack_elixir:
+                # CONSERVE ELIXIR: Bank up to min_attack_elixir before initiating an offensive push!
+                if now - self.last_pacing_log_time >= 2.0:
+                    game_logger.log(f"[PACING] Conserving elixir: Banked {current_elixir}/10 (waiting for {min_attack_elixir}+ elixir or enemy threat)")
+                    self.last_pacing_log_time = now
+                return (self.n_cards, 0, 0), True, False, f"conserving_elixir ({current_elixir}/{min_attack_elixir})"
+            else:
+                # Elixir banked to 8+ -> Offensive push permitted!
+                if now - self.last_pacing_log_time >= 1.0:
+                    game_logger.log(f"[OFFENSE] Elixir banked ({current_elixir}/10) -> Initiating push with {card_name.upper()}")
+                    self.last_pacing_log_time = now
+        else:
+            # Enemy threats ARE on board -> DEFENSE ENGAGED!
+            if now - self.last_pacing_log_time >= 1.0:
+                game_logger.log(f"[DEFENSE] Threat active ({enemy_count} enemy units) -> Deploying {card_name.upper()}")
+                self.last_pacing_log_time = now
+
+        # 5. BUILDING PLACEMENT DISCIPLINE
+        # Buildings must ALWAYS be placed defensively on friendly half (grid_row >= 48)
+        if norm_name in BUILDING_CARDS:
+            if grid_row < 48:
+                # Redirect building to central defense in front of king tower
+                grid_row = 65
+                grid_col = 33
+
+        # 6. SPELL DISCIPLINE (No blind wasted spells)
+        if norm_name in SPELL_CARDS:
+            hits_tower = (grid_row <= 28)
+            ax1, ay1, ax2, ay2 = config.ARENA_REGION
+            target_norm_x = ax1 + (grid_col + 0.5) * (ax2 - ax1) / config.GRID_COLS
+            target_norm_y = ay1 + (grid_row + 0.5) * (ay2 - ay1) / config.GRID_ROWS
+            target_px_x = target_norm_x * config.SCREEN_WIDTH
+            target_px_y = target_norm_y * config.SCREEN_HEIGHT
+            
+            hits_troops = any(
+                np.hypot(target_px_x - t['center'][0], target_px_y - t['center'][1]) < 160
+                for t in enemy_troops
+            ) if enemy_troops else False
+            
+            if not hits_tower and not hits_troops:
+                # Blind spell into empty grass -> Convert to WAIT so we don't waste elixir!
+                return (self.n_cards, 0, 0), True, False, "spell_missed_empty_space"
+
+        # Valid tactical card deployment!
+        return (card_idx, grid_row, grid_col), False, True, "valid_deployment"
+
     def step(self, action):
-        """Execute action and return observation, reward, done, info"""
-        # Check if action is "Wait/Do nothing"
-        is_waiting = False
-        if self.action_type == 'grid' and action[0] == self.n_cards:
-            is_waiting = True
+        """Execute action with tactical macro gating and return observation, reward, done, info"""
+        # Pass raw action through tactical macro filter to prevent spam and enforce elixir saving
+        tactical_action, is_waiting, is_tactical_play, reason = self._tactical_action_filter(
+            action, self.current_state
+        )
+        
+        if is_waiting:
             self.last_action_successful = True
         else:
-            # Execute action
-            self.last_action_successful = self._execute_action(action)
+            self.last_action_successful = self._execute_action(tactical_action)
+            if self.last_action_successful:
+                self.last_card_play_step = self.episode_steps
+                self.last_card_play_time = time.time()
         
-        # Reduced from 0.15s to 0.01s to maximize AI processing speed (FPS)
-        time.sleep(0.01)
+        # Pacing step delay for natural human-like reaction time
+        step_delay = getattr(config, 'STEP_DELAY_SECONDS', 0.15)
+        time.sleep(step_delay)
         
         # Get new state
         frame = self.capture.capture_frame()
@@ -744,9 +965,10 @@ class ClashRoyaleEnv(gym.Env):
             if card_name is None:
                 card_name = 'unknown'
             
-            card_idx = CARD_TYPES.get(card_name, CARD_TYPES['unknown'])
+            norm_name = normalize_card_name(card_name)
+            card_idx = CARD_TYPES.get(norm_name, CARD_TYPES['unknown'])
             card_identities[i, card_idx] = 1.0
-            card_costs[i] = CARD_COSTS.get(card_name, 3.0)
+            card_costs[i] = get_card_cost(card_name)
         
         # Extract troop information
         friendly_troops = self.current_state.get('friendly_troops', [])
@@ -865,7 +1087,6 @@ class ClashRoyaleEnv(gym.Env):
                 return True
             
             if not self.current_state['cards'][card_idx]:
-                print(f"Card {card_idx} not available")
                 return False
             
             # Get ACTUAL card cost
@@ -875,14 +1096,13 @@ class ClashRoyaleEnv(gym.Env):
             if card_name is None:
                 card_name = 'unknown'
             
-            actual_cost = CARD_COSTS.get(card_name, 3)
+            actual_cost = get_card_cost(card_name)
             
             if self.current_state['elixir'] < actual_cost:
-                print(f"Not enough elixir for {card_name} (need {actual_cost}, have {self.current_state['elixir']})")
                 return False
             
             try:
-                print(f"[ACTION] {card_name.upper()} ({actual_cost}⚡) → Grid ({grid_row}, {grid_col})")
+                game_logger.action(card_name, actual_cost, self.current_state['elixir'], grid_row, grid_col)
 
                 # Tap the card slot, then tap the arena target. Both go through
                 # ADB, so this works with the emulator window in the background

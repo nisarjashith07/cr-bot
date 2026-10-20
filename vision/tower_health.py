@@ -47,89 +47,98 @@ except ImportError:  # allow running from inside vision/
 
 
 # How many consecutive bar-less frames before we call a princess tower destroyed
-DESTROYED_AFTER_MISSING_FRAMES = 3
+DESTROYED_AFTER_MISSING_FRAMES = 8
 # Frames of history used for median smoothing
 SMOOTHING_WINDOW = 5
 
 
 def _bar_mask(crop_bgr: np.ndarray, team: str) -> np.ndarray:
     """Boolean mask of 'this pixel is HP-bar colour' for the given team."""
+    if crop_bgr is None or crop_bgr.size == 0:
+        return np.zeros((1, 1), dtype=bool)
     hsv = cv2.cvtColor(crop_bgr, cv2.COLOR_BGR2HSV)
     h, s, v = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
     if team == "enemy":
-        # The enemy bar is a bright PINK/MAGENTA (hue ~165-180). Deliberately do
-        # NOT include the low-hue red end (h <= 8): that range matches the red
-        # tower structures and the orange arena floor, which made an undamaged
-        # enemy king read 81% instead of 100%. Measured on live frames, the real
-        # bar sits at hue 173-177, so h >= 160 isolates it cleanly.
-        return (h >= 160) & (s > 130) & (v > 140)
-    # friendly: blue/cyan
-    return (h >= 100) & (h <= 122) & (s > 120) & (v > 140)
+        # The enemy bar is a bright PINK/MAGENTA (hue ~162-179).
+        # We exclude low-hue red (h <= 8) to avoid false matches with red roofs/arena floor.
+        return (h >= 162) & (h <= 179) & (s > 100) & (v > 110)
+    # friendly: blue/cyan health bar
+    return (h >= 98) & (h <= 124) & (s > 90) & (v > 110)
 
 
 def locate_king_bar(crop_bgr: np.ndarray, team: str) -> Optional[int]:
-    """
-    Find the row (within a tall search band) where the king's bar sits.
-
-    Only reliable while the bar is reasonably full - which is exactly when a
-    king first activates (activation happens at full HP). We require a wide run
-    of bar colour so the king's dull-red robe / crown (a few stray pixels per
-    row) can't be mistaken for the bar. Returns the row offset, or None.
-    """
+    """Find the row (within a tall search band) where the king's bar sits."""
     if crop_bgr is None or crop_bgr.size == 0:
         return None
     mask = _bar_mask(crop_bgr, team)
     row_counts = mask.sum(axis=1)
     best = int(row_counts.argmax())
-    # An undamaged king's robe/crown yields <3% of the band width in pink per
-    # row, so 12% cleanly rejects it while still locking onto a king that is
-    # already down to ~12% HP when we first see it.
-    if row_counts[best] < 0.12 * mask.shape[1]:
+    if row_counts[best] < 0.10 * mask.shape[1]:
         return None
     return best
 
 
 def measure_fill(crop_bgr: np.ndarray, team: str) -> Optional[float]:
     """
-    Fill % of a health bar, robust to the bar's border and HP number.
+    Fill % of a health bar, robust to bar border, white HP digits, and tower roofs.
 
-    A depleted bar is NOT empty of colour: it has a thin coloured border all
-    the way around, and the white HP number has a coloured outline. A naive
-    "rightmost coloured pixel" reads ~100% until the tower is destroyed, because
-    that border sits at the far-right end of the empty track. (That was the
-    "stuck at 100% then jumps to 0" bug.)
-
-    So we measure the FILLED portion, which is a solid block of colour spanning
-    most of the bar's height, contiguous from the left. We:
-      1. find the bar's rows (rows with a wide coloured run),
-      2. mark columns "filled" only if colour covers most of the bar height
-         (border-only columns have just 2-4 px; the number's outline is detached
-         from the fill by empty columns),
-      3. take the contiguous filled run from the left edge; its right end is the
-         fill level.
-    Region must be calibrated to the bar TRACK (0% at left edge, 100% at right),
-    excluding the level badge.
+    Key improvements:
+      1. Peak Row Isolation: Finds the row with maximum bar color density and
+         expands vertically only across contiguous rows belonging to the bar
+         (typically 8-16 px tall). This completely prevents tower roofs, crowns,
+         or crystals from artificially inflating the band height.
+      2. White Digit Tolerance: White HP text (e.g., '2030', '1146') drawn over
+         the bar has high brightness (V > 180) and low saturation (S < 70).
+         Within the isolated bar band, columns covered by white text are counted
+         as filled, and gap bridging prevents premature termination.
+      3. Contiguous run measurement: Reads the filled length relative to track width.
     """
     if crop_bgr is None or crop_bgr.size == 0:
         return None
-    mask = _bar_mask(crop_bgr, team)
-    h, w = mask.shape
+    h, w = crop_bgr.shape[:2]
     if w < 4:
         return None
-    # rows belonging to the bar: a coloured run spanning a good part of the width
-    row_wide = mask.sum(axis=1) > 0.20 * w
-    bar_rows = np.where(row_wide)[0]
-    if bar_rows.size == 0:
+
+    color_mask = _bar_mask(crop_bgr, team)
+    row_sums = color_mask.sum(axis=1)
+
+    min_row_px = max(6, int(0.08 * w))
+    if row_sums.max() < min_row_px:
         return None
-    r0, r1 = bar_rows.min(), bar_rows.max()
+
+    # 1. Locate peak row with highest bar color concentration
+    peak_row = int(row_sums.argmax())
+
+    # 2. Expand vertically across contiguous bar rows
+    r0 = peak_row
+    while r0 > 0 and row_sums[r0 - 1] >= 0.25 * row_sums[peak_row]:
+        r0 -= 1
+    r1 = peak_row
+    while r1 < len(row_sums) - 1 and row_sums[r1 + 1] >= 0.25 * row_sums[peak_row]:
+        r1 += 1
+
     bar_h = r1 - r0 + 1
-    col_count = mask[r0:r1 + 1].sum(axis=0)
-    filled = col_count >= 0.5 * bar_h            # solid through most of bar height
+    if bar_h < 2:
+        return None
+
+    # 3. Bar band and white HP digit detection
+    bar_crop = crop_bgr[r0:r1 + 1, :]
+    band_color = color_mask[r0:r1 + 1, :]
+
+    hsv_bar = cv2.cvtColor(bar_crop, cv2.COLOR_BGR2HSV)
+    white_text = (hsv_bar[:, :, 1] < 70) & (hsv_bar[:, :, 2] > 180)
+    combined_mask = band_color | white_text
+
+    col_color = band_color.sum(axis=0)
+    col_comb = combined_mask.sum(axis=0)
+    filled = (col_color >= 0.35 * bar_h) | (col_comb >= 0.50 * bar_h)
+
     idx = np.where(filled)[0]
     if idx.size < 2:
         return None
-    # contiguous run from the first filled column, tolerating small AA gaps
-    gap_tol = max(2, int(0.04 * w))
+
+    # 4. Measure fill from first column, bridging digits and anti-aliasing
+    gap_tol = max(8, int(0.25 * w))
     start = int(idx[0])
     end = start
     gap = 0
@@ -141,21 +150,17 @@ def measure_fill(crop_bgr: np.ndarray, team: str) -> Optional[float]:
             gap += 1
             if gap > gap_tol:
                 break
+
     return float((end + 1) / w) * 100.0
 
 
 def _measure_fill_rightmost(crop_bgr: np.ndarray, team: str) -> Optional[float]:
-    """
-    Raw fill measurement for one bar region.
-
-    The region must be calibrated to span exactly the bar's 0% -> 100% extent.
-    Returns percent 0-100, or None if no bar colour is present at all.
-    """
+    """Raw fill measurement for one bar region."""
     if crop_bgr is None or crop_bgr.size == 0:
         return None
     mask = _bar_mask(crop_bgr, team)
     cols = np.where(mask.any(axis=0))[0]
-    if cols.size < 2:  # nothing there (destroyed, occluded, or king not active)
+    if cols.size < 2:
         return None
     return float((cols.max() + 1) / mask.shape[1]) * 100.0
 
@@ -169,19 +174,17 @@ class BarTowerHealthDetector:
         self._history: Dict[str, deque] = {k: deque(maxlen=SMOOTHING_WINDOW) for k in self.regions}
         self._last: Dict[str, Optional[float]] = {k: None for k in self.regions}
         self._missing: Dict[str, int] = {k: 0 for k in self.regions}
-        # Locked bar row (px offset within the search band) for king towers,
-        # found the first time the king is seen activated.
+        self._king_activated: Dict[str, bool] = {k: False for k in self.regions}
         self._king_row: Dict[str, Optional[int]] = {k: None for k in self.regions}
-        # False when the last frame had no health bars at all (menu / end screen)
         self.in_match: bool = False
 
     def reset(self):
-        """Call at the start of every match, or the monotonic guard will pin
-        health at the previous match's final values."""
+        """Call at the start of every match to reset history and monotonic state."""
         for k in self.regions:
             self._history[k].clear()
             self._last[k] = None
             self._missing[k] = 0
+            self._king_activated[k] = False
             self._king_row[k] = None
         self.in_match = False
 
@@ -192,47 +195,37 @@ class BarTowerHealthDetector:
     @staticmethod
     def _in_match(frame: np.ndarray) -> bool:
         """
-        True only during actual gameplay.
+        True during match gameplay.
 
-        We look for the elixir bar (a wide band of magenta pips along the
-        bottom). It is present every frame of a match and absent everywhere
-        else. This is far more reliable than "are any tower bars visible":
-        the Victory/Defeat screen shows large red and blue CROWNS that land in
-        the tower-health regions and otherwise look exactly like bars, which
-        used to make the detector read garbage off the win screen.
+        Detects the bottom elixir UI bar: either filled with magenta elixir OR
+        containing the dark-blue/navy empty track slot. This avoids false negative
+        drops at 0 elixir while cleanly rejecting main menus and crown victory screens.
         """
         h, w = frame.shape[:2]
-        band = frame[int(0.955 * h):int(0.980 * h), int(0.15 * w):int(0.98 * w)]
+        band = frame[int(0.955 * h):int(0.985 * h), int(0.25 * w):int(0.96 * w)]
         if band.size == 0:
             return False
         hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
         H, S, V = hsv[:, :, 0], hsv[:, :, 1], hsv[:, :, 2]
-        magenta = (H >= 135) & (H <= 165) & (S > 90) & (V > 120)
-        return bool(magenta.mean() > 0.08)  # match ~0.43, menu/win < 0.01
+        magenta = (H >= 135) & (H <= 170) & (S > 80) & (V > 100)
+        navy_track = (H >= 100) & (H <= 130) & (S > 50) & (V > 25) & (V < 180)
+        return bool((magenta | navy_track).mean() > 0.08)
 
     def read(self, frame: np.ndarray) -> Dict[str, float]:
         """
         Return {tower_name: health_percent 0-100} for all six towers.
-
-        Check `self.in_match` after calling: when it is False the frame had no
-        health bars anywhere (menu, match-end screen, loading), and the returned
-        values are stale hold-overs that must NOT be fed to the reward function.
         """
         h, w = frame.shape[:2]
 
-        # Are we actually in a match? (elixir bar present -> yes). On menus and
-        # the Victory/Defeat screen this is False, so we never read tower health
-        # off crown graphics or decay towers to 0% on a menu.
         in_match = self._in_match(frame)
 
-        # Auto-reset on ENTERING a match. Without this, the monotonic guard
-        # below clamps a fresh full-health match down to the PREVIOUS match's
-        # final (often destroyed = 0%) values, because _last never cleared.
+        # Auto-reset on entering a match
         if in_match and not self.in_match:
             for k in self.regions:
                 self._history[k].clear()
                 self._last[k] = None
                 self._missing[k] = 0
+                self._king_activated[k] = False
                 self._king_row[k] = None
 
         self.in_match = in_match
@@ -249,48 +242,52 @@ class BarTowerHealthDetector:
             X1, Y1 = min(w, int(x1 * w)), min(h, int(y1 * h))
             crop = frame[Y0:Y1, X0:X1] if (X1 > X0 and Y1 > Y0) else None
 
-            if name == "enemy_king_tower":
-                # Tall search band: locate the bar's row the first time the king
-                # is activated (it activates at full HP, so it's easy to find),
-                # lock that Y, then read fill from a thin slice there afterwards
-                # (so a low-HP king with only a sliver of bar still reads right).
-                if crop is None:
-                    raw = None
-                else:
-                    if self._king_row[name] is None:
-                        row = locate_king_bar(crop, team)
-                        if row is not None:
-                            self._king_row[name] = (Y0 + row) / h
-                    if self._king_row[name] is not None:
-                        ay = int(self._king_row[name] * h)
-                        sl = frame[max(0, ay - 10): ay + 11, X0:X1]
-                        raw = measure_fill(sl, team)
-                    else:
-                        raw = None
-            else:
-                raw = measure_fill(crop, team) if crop is not None else None
+            raw = measure_fill(crop, team) if crop is not None else None
 
             if raw is None:
-                # No bar visible this frame.
                 self._missing[name] += 1
-                if is_king:
-                    # King bars only appear once activated -> absent means full.
-                    value = self._last[name] if self._last[name] is not None else 100.0
+                if is_king and not self._king_activated[name]:
+                    # King towers only show a bar once activated -> absent means full HP
+                    value = 100.0
                 elif self._missing[name] >= DESTROYED_AFTER_MISSING_FRAMES:
-                    value = 0.0  # gone for several frames -> destroyed
+                    # Missing for multiple consecutive frames -> tower is destroyed
+                    value = 0.0
                 else:
-                    # probably a troop walking over the bar; hold last known
+                    # Momentary occlusion (troops/spells) -> hold last known health
                     value = self._last[name] if self._last[name] is not None else 100.0
             else:
                 self._missing[name] = 0
+                if is_king:
+                    self._king_activated[name] = True
+
+                # Calibration scaling: map full track extent to 100%
+                # King bars span 82% of crop width; Princess bars span 96% of crop width
+                full_calib = 82.0 if is_king else 96.0
+                scaled = (raw / full_calib) * 100.0
+
+                # Undamaged tower clamp: bars near full (>= 94%) are 100.0%
+                if scaled >= 94.0:
+                    scaled = 100.0
+
                 if self.smooth:
-                    self._history[name].append(raw)
-                    value = float(np.median(self._history[name]))
+                    self._history[name].append(scaled)
+                    current_est = float(np.median(self._history[name]))
                 else:
-                    value = raw
-                # Monotonic guard: health never goes UP mid-match.
-                if self._last[name] is not None:
-                    value = min(value, self._last[name])
+                    current_est = scaled
+
+                # Monotonic guard with deadband:
+                # Discard micro-fluctuations < 2.5% to completely eliminate false downward ratcheting
+                last_val = self._last[name]
+                if last_val is None:
+                    value = current_est
+                else:
+                    drop = last_val - current_est
+                    if drop < 2.5:
+                        # Pure optical noise/jitter - hold last solid reading
+                        value = last_val
+                    else:
+                        # Genuine damage event
+                        value = min(last_val, current_est)
 
             value = float(max(0.0, min(100.0, value)))
             self._last[name] = value

@@ -40,16 +40,14 @@ def test_tower_detection():
     
     # Initialize detector
     print("\nInitializing detector...")
-    detector = FastDetector(enable_cnn=True, enable_tower_health=True)
+    detector = FastDetector(enable_card_cnn=False, enable_digit_cnn=False, enable_tower_health=True, enable_troops=False)
     
     # Check if tower detection is enabled
-    if not detector.tower_detector or not detector.tower_detector.enabled:
-        print("\n❌ Tower health detection is NOT enabled!")
-        print("   Make sure pytesseract is installed:")
-        print("   pip install pytesseract")
+    if not detector.tower_detector:
+        print("\n[ERROR] Tower health detection is NOT enabled!")
         return
     
-    print("✅ Tower health detector initialized")
+    print("[OK] Tower health detector initialized (Bar-fill percentage tracking)")
     
     # Start scrcpy capture
     print("\nStarting scrcpy capture...")
@@ -118,14 +116,15 @@ def test_tower_detection():
                     tower_large = cv2.resize(tower_img, (200, 100), 
                                             interpolation=cv2.INTER_CUBIC)
                     
-                    # Show preprocessed
-                    if detector.tower_detector:
-                        tower_processed = detector.tower_detector.preprocess_for_ocr(tower_img)
-                        tower_processed_large = cv2.resize(tower_processed, (200, 100),
-                                                          interpolation=cv2.INTER_CUBIC)
-                        tower_processed_bgr = cv2.cvtColor(tower_processed_large, cv2.COLOR_GRAY2BGR)
-                    else:
-                        tower_processed_bgr = tower_large.copy()
+                    # Show preprocessed bar mask
+                    from vision.tower_health import _bar_mask
+                    team = "enemy" if "enemy" in tower_name else "friendly"
+                    bar_mask = _bar_mask(tower_img, team)
+                    tower_processed_bgr = np.zeros_like(tower_img)
+                    color = (0, 0, 255) if team == "enemy" else (255, 200, 0)
+                    tower_processed_bgr[bar_mask] = color
+                    tower_processed_bgr = cv2.resize(tower_processed_bgr, (200, 100),
+                                                     interpolation=cv2.INTER_NEAREST)
                     
                     # Place side by side in top right
                     preview_x = w - 420
@@ -143,7 +142,7 @@ def test_tower_detection():
                     vis_frame[preview_y:preview_y+100, preview_x2:preview_x2+200] = tower_processed_bgr
                     cv2.rectangle(vis_frame, (preview_x2-2, preview_y-2), 
                                 (preview_x2+202, preview_y+102), (0, 255, 255), 2)
-                    cv2.putText(vis_frame, "Processed (OCR)", (preview_x2, preview_y-8),
+                    cv2.putText(vis_frame, "Bar Mask", (preview_x2, preview_y-8),
                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 2)
                     
                     # Tower info

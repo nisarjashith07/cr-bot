@@ -451,9 +451,9 @@ def test_cnn_digit_detection():
                         y2 = int(config.ELIXIR_REGION[3] * h)
                         cv2.rectangle(vis_frame, (x1, y1), (x2, y2), (255, 0, 255), 2)
                         
-                        # Extract and show preprocessed elixir
+                        # Extract and show preprocessed elixir if digit detector is enabled
                         elixir_img = frame[y1:y2, x1:x2]
-                        if elixir_img.size > 0:
+                        if detector.digit_detector and elixir_img.size > 0:
                             processed = detector.digit_detector._preprocess_digit(elixir_img)
                             processed_large = cv2.resize(processed, (96, 72))
                             # Overlay in corner

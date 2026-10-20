@@ -92,10 +92,14 @@ def annotate(frame, healths, in_match, selected_slot, fps=None):
         cv2.putText(vis, str(i + 1), (X0 + int(8 * scale), Y1 - int(8 * scale)),
                     cv2.FONT_HERSHEY_SIMPLEX, fs, col, th)
 
-    # --- elixir region ---
+    # --- elixir regions ---
     ex = config.ELIXIR_REGION
     cv2.rectangle(vis, (int(ex[0] * w), int(ex[1] * h)),
                   (int(ex[2] * w), int(ex[3] * h)), (255, 0, 255), th)
+    if hasattr(config, 'ELIXIR_BAR_REGION'):
+        eb = config.ELIXIR_BAR_REGION
+        cv2.rectangle(vis, (int(eb[0] * w), int(eb[1] * h)),
+                      (int(eb[2] * w), int(eb[3] * h)), (255, 0, 255), th)
 
     # --- arena bounds (where placements can land) ---
     ax1, ay1, ax2, ay2 = config.ARENA_REGION

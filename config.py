@@ -21,11 +21,20 @@ FRAME_SKIP = 2    # Process every 2nd frame
 
 # AI Processing
 AI_INPUT_SIZE = (256, 256)  # Resize frames to this for AI
-USE_GPU = True  # Use M4 GPU acceleration
+USE_GPU = True  # Use GPU acceleration
+
+# YOLO Troop Vision Model
+# To use a custom or Roboflow YOLOv8 / YOLO11 model:
+# 1. Download PyTorch weights (.pt) from Roboflow or training output
+# 2. Place the file inside vision/ (e.g. vision/troops_yolo11_best.pt)
+# 3. Set the filename in YOLO_MODEL_PATH below
+YOLO_MODEL_PATH = "vision/troops_yolov8_best.pt"
+YOLO_CONFIDENCE = 0.65  # Confidence threshold (0.0 to 1.0)
 
 # Game State Detection Regions (normalized 0-1)
 # UPDATE THESE WITH YOUR CALIBRATED VALUES!
-ELIXIR_REGION = (0.247, 0.946, 0.337, 0.985)
+ELIXIR_REGION = (0.247, 0.946, 0.337, 0.985)  # Droplet icon region
+ELIXIR_BAR_REGION = (0.268, 0.960, 0.960, 0.986)  # 10-pip horizontal elixir bar track
 CARD_REGIONS = [
     (0.222, 0.820, 0.392, 0.948),  # Card 1
     (0.417, 0.820, 0.580, 0.948),  # Card 2
@@ -53,6 +62,12 @@ LEARNING_RATE = 3e-4
 BATCH_SIZE = 64
 N_STEPS = 2048
 TOTAL_TIMESTEPS = 1_000_000
+
+# Tactical Macro & Elixir Pacing
+MIN_ATTACK_ELIXIR = 8        # Minimum elixir required before starting an offensive push (saves elixir)
+MIN_DEFENSE_ELIXIR = 3       # Emergency elixir threshold reserved for incoming threats
+CARD_COOLDOWN_SECONDS = 1.5  # Minimum seconds between card deployments to prevent spamming
+STEP_DELAY_SECONDS = 0.15    # Human-like pacing interval per decision cycle (~6-7 decisions/sec)
 
 # Reward Weights
 REWARD_TOWER_DAMAGE = 10.0

@@ -40,6 +40,27 @@ venv312\Scripts\python.exe train_yolo.py --data yolo_synthetic_dataset/data.yaml
 ```
 *After training, copy `runs/detect/train.../weights/best.pt` to `vision/troops_yolov8_v2.pt`!*
 
+## 3.1 Using Your Roboflow YOLO Model (e.g. YOLO11 cr bot 6 / cr bot 4)
+If you trained a custom YOLO model on Roboflow (like **cr bot 6** or **cr bot 4**):
+
+1. **Download the model weights (`.pt`) from Roboflow:**
+   - In your Roboflow dashboard, open project `cr bot` -> click on **Models** (`cr bot 6` or `cr bot 4`).
+   - Click on **Deploy** or **Download Model**.
+   - Select **PyTorch Weights (.pt)** for **YOLO11**.
+   - Download the file (`best.pt` or `weights.zip` and extract `best.pt`).
+2. **Copy the weights into the project:**
+   - Place the file inside the `vision/` directory and rename it (e.g. `vision/cr_bot_6.pt` or `vision/troops_yolo11_best.pt`).
+3. **Update `config.py`:**
+   ```python
+   YOLO_MODEL_PATH = "vision/cr_bot_6.pt"
+   YOLO_CONFIDENCE = 0.65  # Adjust as needed (e.g. 0.50 - 0.70)
+   ```
+4. **Test the new model immediately:**
+   ```powershell
+   venv312\Scripts\python.exe test_detector.py
+   ```
+   The bot automatically loads the architecture, extracts the class names from the model metadata, and handles friendly vs enemy spatial classification.
+
 ## 4. Testing the Vision Systems
 If you want to debug what the bot is currently "seeing" on your screen, use these testing scripts. Ensure BlueStacks is running and visible!
 

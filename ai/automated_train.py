@@ -32,6 +32,7 @@ from stable_baselines3 import PPO
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', 'ai'))
 from environment import ClashRoyaleEnv
+from utils.logger import game_logger
 import config
 
 
@@ -107,7 +108,7 @@ class MatchStateDetector:
         if not match_ended:
             return False, False, False
             
-        self._debug_print("🎯 Match end screen detected via buttons!")
+        self._debug_print("[INFO] Match end screen detected via buttons")
         
         # 3. Now that we are DEFINITELY on the end screen, we can safely check 
         # the text color without worrying about clan banners.
@@ -128,9 +129,9 @@ class MatchStateDetector:
         is_defeat = red_ratio > 0.05
         
         if is_victory:
-            self._debug_print("🏆 Visual VICTORY text detected")
+            self._debug_print("[OUTCOME] Visual VICTORY text detected")
         elif is_defeat:
-            self._debug_print("💀 Visual DEFEAT text detected")
+            self._debug_print("[OUTCOME] Visual DEFEAT text detected")
         
         return True, is_victory, is_defeat
 
@@ -175,12 +176,7 @@ class AutomatedTrainer:
         self.model = None
         self.match_detector = MatchStateDetector(debug_mode=True)
         
-        print("\n" + "="*70)
-        print("AUTOMATED TRAINING SYSTEM")
-        print("="*70)
-        print(f"Save directory: {self.save_dir}")
-        print(f"Log directory: {self.log_dir}")
-        print(f"Matches per checkpoint: {self.matches_per_checkpoint}")
+        game_logger.log(f"Automated training initialized (Save dir: {self.save_dir}, Log dir: {self.log_dir})")
         
     def _load_stats(self):
         """Load training statistics from disk"""
@@ -189,9 +185,9 @@ class AutomatedTrainer:
                 with open(self.stats_file, 'r') as f:
                     saved_stats = json.load(f)
                     self.stats.update(saved_stats)
-                print(f"\n📊 Loaded existing stats: {self.stats['total_matches']} matches")
+                game_logger.log(f"Loaded existing statistics: {self.stats['total_matches']} matches recorded")
             except Exception as e:
-                print(f"⚠️  Could not load stats: {e}")
+                game_logger.log(f"Could not load existing statistics: {e}", level="WARNING")
     
     def _save_stats(self):
         """Save training statistics to disk"""
@@ -199,11 +195,11 @@ class AutomatedTrainer:
             with open(self.stats_file, 'w') as f:
                 json.dump(self.stats, f, indent=2)
         except Exception as e:
-            print(f"⚠️  Could not save stats: {e}")
+            game_logger.log(f"Could not save statistics: {e}", level="WARNING")
     
     def initialize_model(self):
         """Initialize or load the RL model"""
-        print("\n🤖 Initializing model...")
+        game_logger.log("Initializing RL policy and environment...")
         
         # Create environment
         self.env = ClashRoyaleEnv(
@@ -215,7 +211,7 @@ class AutomatedTrainer:
         )
         
         # Restart ADB to prevent scrcpy zombie crashes from previous runs
-        print("🔌 Resetting ADB connection to prevent crashes...")
+        game_logger.log("Resetting ADB connection...", level="INFO")
         import subprocess
         subprocess.run(["adb", "kill-server"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(1)
@@ -224,15 +220,15 @@ class AutomatedTrainer:
         time.sleep(2)
         
         # Initialize environment components (capture, controller, detector)
-        print("🔧 Initializing capture and control systems...")
+        game_logger.log("Initializing capture and control systems...", level="INFO")
         self.env._init_components()
         
         # Load or create model
         if self.model_path and os.path.exists(self.model_path):
-            print(f"📂 Loading model from: {self.model_path}")
+            game_logger.log(f"Loading pretrained model from: {self.model_path}")
             self.model = PPO.load(self.model_path, env=self.env)
         else:
-            print("🆕 Creating new PPO model...")
+            game_logger.log("Creating new PPO MultiInputPolicy model...")
             policy_kwargs = dict(
                 net_arch=dict(pi=[256, 256], vf=[256, 256])
             )
@@ -244,70 +240,54 @@ class AutomatedTrainer:
                 n_steps=2048,
                 batch_size=64,
                 n_epochs=10,
-                verbose=1,
+                verbose=0,
                 device='auto'
             )
         
-        print("✅ Model ready")
+        game_logger.log("Model initialization complete")
     
     def play_again(self) -> bool:
         """
-        Press "2" at match end screen to trigger "Play Again" button
-        This goes directly to the next match without returning to home screen
-        Returns True if successful
+        Trigger 'Play Again' button via ADB
         """
-        print("\n🔄 Starting next match (Play Again)...")
+        game_logger.log("Initiating next match transition via Play Again...")
         
         if not self.env or not self.env.controller:
-            print("❌ Environment not initialized")
+            game_logger.log("Environment not initialized", level="ERROR")
             return False
         
         try:
-            # Press "2" to trigger Play Again button
-            print("  1. Tapping 'Play Again' (via ADB, works in background)...")
+            game_logger.log("[ACTION] Tapping UI: 'Play Again'")
             self.env.controller.tap_ui('play_again')
-            print("  ✓ Tapped 'Play Again'")
-            
-            # Wait for next match to load
-            print("  2. Waiting for next match to load...")
-            time.sleep(8)  # Wait for match loading
-            
-            print("✅ Next match should be starting")
+            time.sleep(8)
+            game_logger.log("Next match loading...")
             return True
             
         except Exception as e:
-            print(f"❌ Error starting next match: {e}")
+            game_logger.log(f"Error starting next match: {e}", level="ERROR")
             import traceback
             traceback.print_exc()
             return False
     
     def start_first_match(self) -> bool:
         """
-        Start the very first match from the home screen by tapping "Battle"
-        Only used once at the beginning
-        Returns True if successful
+        Start the very first match from the home screen by tapping 'Battle'
         """
-        print("\n🎮 Starting first match from home screen...")
+        game_logger.log("Starting initial match from home screen...")
         
         if not self.env or not self.env.controller:
-            print("❌ Environment not initialized")
+            game_logger.log("Environment not initialized", level="ERROR")
             return False
         
         try:
-            # Press '5' to start battle from home screen
-            print("  1. Tapping 'Battle' (via ADB, works in background)...")
+            game_logger.log("[ACTION] Tapping UI: 'Battle'")
             self.env.controller.tap_ui('battle')
-            print("  ✓ Tapped 'Battle'")
-            
-            # Wait for match to load
-            print("  2. Waiting for match to load...")
             time.sleep(8)
-            
-            print("✅ First match should be starting")
+            game_logger.log("Initial match loading...")
             return True
             
         except Exception as e:
-            print(f"❌ Error starting first match: {e}")
+            game_logger.log(f"Error starting initial match: {e}", level="ERROR")
             import traceback
             traceback.print_exc()
             return False
@@ -315,18 +295,16 @@ class AutomatedTrainer:
     def run_single_match(self) -> dict:
         """
         Run a single match and return statistics
-        Detects match end and automatically presses "2" to play again
+        Detects match end and automatically triggers 'Play Again'
         """
-        print("\n" + "="*70)
-        print(f"MATCH {self.stats['total_matches'] + 1}")
-        print("="*70)
+        current_match_idx = self.stats['total_matches'] + 1
+        game_logger.match_header(current_match_idx)
         
         # Wait for match to fully load
-        print("⏳ Waiting for match to load completely...")
+        game_logger.log("Waiting for arena to load completely...")
         time.sleep(3)
         
         # Reset environment (read initial state)
-        print("📊 Reading initial game state...")
         obs, info = self.env.reset()
         
         match_stats = {
@@ -340,7 +318,7 @@ class AutomatedTrainer:
         # Run match
         done = False
         match_end_detected = False
-        consecutive_checks = 0  # Count consecutive match end detections
+        consecutive_checks = 0
         
         while not done:
             # Get action from model
@@ -349,28 +327,32 @@ class AutomatedTrainer:
             # Execute action
             obs, reward, terminated, truncated, info = self.env.step(action)
             
-            # Render
+            # Render if human mode enabled
             self.env.render()
             
             match_stats['steps'] += 1
             match_stats['reward'] += reward
             
-            # Track damage from info
             own_health = info.get('own_tower_health', 300)
             enemy_health = info.get('enemy_tower_health', 300)
             
-            # Calculate damage (assuming 300% total = full health)
             enemy_damage = 300 - enemy_health
             own_damage = 300 - own_health
             
-            # Update max damage ONLY if the tower health readings are valid (i.e. not obscured by end screen)
             if info.get('tower_healths_valid', True):
                 match_stats['max_enemy_damage'] = max(match_stats['max_enemy_damage'], enemy_damage)
                 match_stats['max_own_damage'] = max(match_stats['max_own_damage'], own_damage)
             
+            # Periodic telemetry logging every 25 decisions
+            if match_stats['steps'] % 25 == 0:
+                game_logger.log(
+                    f"[TELEMETRY Step {match_stats['steps']:04d}] Elixir: {info.get('elixir', 0)}/10 | "
+                    f"Own Tower HP: {own_health / 3.0:.1f}% | Enemy Tower HP: {enemy_health / 3.0:.1f}% | "
+                    f"Cumulative Reward: {match_stats['reward']:+.1f}"
+                )
+            
             # Check for match end every 5 steps after step 100
             if match_stats['steps'] > 100 and match_stats['steps'] % 5 == 0 and not match_end_detected:
-                
                 frame = self.env.capture.capture_frame()
                 match_ended, is_victory, is_defeat = self.match_detector.detect_match_end_screen(frame)
                 
@@ -381,29 +363,24 @@ class AutomatedTrainer:
                         match_end_detected = True
                         
                         if is_victory:
-                            print("\n🏆 VICTORY DETECTED (Visual text)!")
+                            game_logger.log("[OUTCOME] VICTORY DETECTED (Visual Victory Banner)")
                             match_stats['outcome'] = 'victory'
                         elif is_defeat:
-                            print("\n💀 DEFEAT DETECTED (Visual text)!")
+                            game_logger.log("[OUTCOME] DEFEAT DETECTED (Visual Defeat Banner)")
                             match_stats['outcome'] = 'defeat'
                         else:
-                            # Fallback to damage calculation if visual detection was inconclusive
                             if match_stats['max_enemy_damage'] > match_stats['max_own_damage']:
-                                print("\n🏆 VICTORY DETECTED (Dealt more damage)!")
+                                game_logger.log("[OUTCOME] VICTORY DETECTED (Higher Tower Damage Dealt)")
                                 match_stats['outcome'] = 'victory'
                             elif match_stats['max_own_damage'] > match_stats['max_enemy_damage']:
-                                print("\n💀 DEFEAT DETECTED (Took more damage)!")
+                                game_logger.log("[OUTCOME] DEFEAT DETECTED (Higher Tower Damage Taken)")
                                 match_stats['outcome'] = 'defeat'
                             else:
-                                print("\n⚖️ DRAW DETECTED (Equal damage)!")
+                                game_logger.log("[OUTCOME] DRAW DETECTED (Equal Tower Damage)")
                                 match_stats['outcome'] = 'draw'
                             
-                        # Press "2" to play again
-                        print("\n🎬 Tapping 'Play Again'...")
+                        game_logger.log("[ACTION] Tapping UI: 'Play Again'")
                         self.env.controller.tap_ui('play_again')
-                        print("✅ Tapped 'Play Again'")
-                        
-                        # Give a moment for the button press to register
                         time.sleep(2)
                         done = True
                 else:
@@ -411,21 +388,25 @@ class AutomatedTrainer:
             
             # Safety: max 3000 steps per match (~7-8 minutes)
             if match_stats['steps'] >= 3000:
-                print("\n⏰ Match timeout - forcing end")
+                game_logger.log("[TIMEOUT] Match timeout reached - ending match")
                 match_stats['outcome'] = 'timeout'
-                
-                # Still try to press "2" to continue
-                print("\n🎬 Tapping 'Play Again' to continue...")
                 self.env.controller.tap_ui('play_again')
                 time.sleep(2)
                 done = True
         
-        # Match ended
-        print(f"\n📊 Match ended after {match_stats['steps']} steps")
-        print(f"   Outcome: {match_stats['outcome']}")
-        print(f"   Reward: {match_stats['reward']:.2f}")
-        print(f"   Enemy damage: {match_stats['max_enemy_damage']:.0f}/300")
-        print(f"   Own damage: {match_stats['max_own_damage']:.0f}/300")
+        # Match ended - generate presentation summary
+        cards_played = info.get('cards_played', 0)
+        unique_cards = info.get('cards_used', [])
+        game_logger.match_summary(
+            match_num=current_match_idx,
+            steps=match_stats['steps'],
+            outcome=match_stats['outcome'],
+            total_reward=match_stats['reward'],
+            enemy_damage=match_stats['max_enemy_damage'],
+            own_damage=match_stats['max_own_damage'],
+            cards_played=cards_played,
+            unique_cards=unique_cards
+        )
         
         return match_stats
     
@@ -433,44 +414,29 @@ class AutomatedTrainer:
         """
         Main training loop - runs multiple matches automatically
         """
-        print("\n" + "="*70)
-        print("🚀 STARTING AUTOMATED TRAINING")
-        print("="*70)
-        print(f"Target matches: {num_matches}")
-        print(f"Current stats: {self.stats['wins']}W / {self.stats['losses']}L")
-        print("\nPress Ctrl+C to stop gracefully")
-        print("="*70)
+        game_logger.log(f"Starting automated training session (Target: {num_matches} matches)")
         
         # Initialize model
         self.initialize_model()
         
-        # Start first match
-        print("\n" + "="*70)
-        print("STARTING FIRST MATCH")
-        print("="*70)
-        print("Make sure you're at the Clash Royale home screen!")
-        print("After each match the bot taps 'Play Again' automatically.")
-        input("Press Enter when ready to start first match...")
+        print("\nMake sure you are at the Clash Royale home screen.")
+        print("After each match the bot will automatically tap 'Play Again'.")
+        input("Press Enter when ready to start initial match...")
         
-        print("\n⏳ Waiting 5 seconds for you to switch to BlueStacks...")
+        print("\nWaiting 5 seconds for emulator window...")
         for i in range(5, 0, -1):
             print(f"   {i}...")
             time.sleep(1)
         
-        print("\n🎮 Starting first match...")
         success = self.start_first_match()
         if not success:
-            print("❌ Failed to start first match. Please:")
-            print("  1. Ensure you're at the home screen")
-            print("  2. Check UI_BUTTONS['battle'] in config.py matches the Battle button")
-            print("  3. Ensure BlueStacks has focus")
+            game_logger.log("Failed to start initial match", level="ERROR")
             return
         
-        print("✅ First match started! Beginning training...\n")
+        game_logger.log("Initial match launched - training loop running")
         
         try:
             for match_num in range(num_matches):
-                # Run match (this will automatically press "2" at the end)
                 match_stats = self.run_single_match()
                 
                 # Update statistics
@@ -483,7 +449,6 @@ class AutomatedTrainer:
                 elif match_stats['outcome'] == 'defeat':
                     self.stats['losses'] += 1
                 
-                # Record match
                 match_record = {
                     'match_num': self.stats['total_matches'],
                     'timestamp': datetime.now().isoformat(),
@@ -494,74 +459,61 @@ class AutomatedTrainer:
                     'own_damage': match_stats['max_own_damage']
                 }
                 self.stats['match_history'].append(match_record)
-                
-                # Save stats
                 self._save_stats()
                 
-                # Print progress
-                win_rate = (self.stats['wins'] / self.stats['total_matches'] 
-                           if self.stats['total_matches'] > 0 else 0)
-                
-                print("\n" + "="*70)
-                print("TRAINING PROGRESS")
-                print("="*70)
-                print(f"Matches: {self.stats['total_matches']}/{num_matches}")
-                print(f"Win rate: {win_rate:.1%} ({self.stats['wins']}W / {self.stats['losses']}L)")
-                print(f"Total steps: {self.stats['total_steps']:,}")
-                print(f"Avg reward: {self.stats['total_reward'] / self.stats['total_matches']:.2f}")
-                print("="*70)
+                # Report training progress
+                game_logger.training_progress(
+                    current_match=self.stats['total_matches'],
+                    total_matches=num_matches,
+                    wins=self.stats['wins'],
+                    losses=self.stats['losses'],
+                    total_steps=self.stats['total_steps'],
+                    avg_reward=self.stats['total_reward'] / self.stats['total_matches']
+                )
                 
                 # Save checkpoint periodically
                 if self.stats['total_matches'] % self.matches_per_checkpoint == 0:
                     checkpoint_path = self.save_dir / f"checkpoint_{self.stats['total_matches']}.zip"
-                    print(f"\n💾 Saving checkpoint: {checkpoint_path}")
+                    game_logger.log(f"Saved model checkpoint: {checkpoint_path}")
                     self.model.save(str(checkpoint_path))
                 
-                # No need to call play_again() here - it's already done in run_single_match()
-                # Just print a message that the next match is loading
                 if match_num < num_matches - 1:
-                    print("\n⏳ Next match is loading...")
-                    time.sleep(3)  # Brief pause between matches
+                    time.sleep(3)
         
         except KeyboardInterrupt:
-            print("\n\n⚠️  Training interrupted by user")
+            game_logger.log("Training session interrupted by user", level="WARNING")
         
         finally:
-            # Save final model
             final_path = self.save_dir / f"final_{self.stats['total_matches']}.zip"
-            print(f"\n💾 Saving final model: {final_path}")
+            game_logger.log(f"Saved final model: {final_path}")
             self.model.save(str(final_path))
-            
-            # Save stats
             self._save_stats()
             
-            # Cleanup
             if self.env:
                 self.env.close()
             
-            # Print final summary
             self._print_summary()
     
     def _print_summary(self):
-        """Print training summary"""
-        print("\n" + "="*70)
-        print("TRAINING SUMMARY")
-        print("="*70)
-        print(f"Total matches: {self.stats['total_matches']}")
-        print(f"Wins: {self.stats['wins']}")
-        print(f"Losses: {self.stats['losses']}")
+        """Print final training summary"""
+        win_rate = (self.stats['wins'] / self.stats['total_matches'] * 100.0) if self.stats['total_matches'] > 0 else 0.0
+        avg_reward = (self.stats['total_reward'] / self.stats['total_matches']) if self.stats['total_matches'] > 0 else 0.0
         
-        if self.stats['total_matches'] > 0:
-            win_rate = self.stats['wins'] / self.stats['total_matches']
-            avg_reward = self.stats['total_reward'] / self.stats['total_matches']
-            
-            print(f"Win rate: {win_rate:.1%}")
-            print(f"Average reward: {avg_reward:.2f}")
-            print(f"Total steps: {self.stats['total_steps']:,}")
-        
-        print(f"\nModels saved to: {self.save_dir}")
-        print(f"Logs saved to: {self.log_dir}")
-        print("="*70)
+        summary = (
+            f"\n{'='*80}\n"
+            f"FINAL SESSION SUMMARY\n"
+            f"{'='*80}\n"
+            f"Total Matches:      {self.stats['total_matches']}\n"
+            f"Wins / Losses:      {self.stats['wins']} Wins / {self.stats['losses']} Losses\n"
+            f"Win Rate:           {win_rate:.1f}%\n"
+            f"Total Steps:        {self.stats['total_steps']:,}\n"
+            f"Average Reward:     {avg_reward:.2f}\n"
+            f"Model Checkpoints:  {self.save_dir}\n"
+            f"Persistent Logs:    {self.log_dir}\n"
+            f"{'='*80}\n"
+        )
+        print(summary)
+        game_logger._write_file(summary)
 
 
 def main():

@@ -49,3 +49,5 @@ temp_frame.jpg
 test_drop.jpg
 screenshot_*.png
 *.jpg
+!docs/**
+!dashboard/**
